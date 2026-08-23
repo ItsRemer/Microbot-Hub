@@ -18,6 +18,7 @@ import net.runelite.client.plugins.microbot.theatre.Nylocas.Nylocas;
 import net.runelite.client.plugins.microbot.theatre.Sotetseg.Sotetseg;
 import net.runelite.client.plugins.microbot.theatre.Verzik.Verzik;
 import net.runelite.client.plugins.microbot.theatre.Xarpus.Xarpus;
+import net.runelite.client.plugins.microbot.theatre.prayer.TheatreAutoPrayer;
 
 import javax.inject.Inject;
 
@@ -37,7 +38,7 @@ import javax.inject.Inject;
 @Slf4j
 public class TheatrePlugin extends Plugin
 {
-	public static final String VERSION = "1.0.2";
+	public static final String VERSION = "1.1.0";
 
 	@Inject
 	private Client client;
@@ -58,6 +59,9 @@ public class TheatrePlugin extends Plugin
 
 	@Inject
 	private Verzik verzik;
+
+	@Inject
+	private TheatreAutoPrayer autoPrayer;
 
 	public static final Integer MAIDEN_REGION = 12869;
 	public static final Integer BLOAT_REGION = 13125;
@@ -87,6 +91,8 @@ public class TheatrePlugin extends Plugin
 	@Override
 	protected void startUp()
 	{
+		autoPrayer.startUp();
+
 		if (rooms == null)
 		{
 			rooms = new Room[]{maiden, bloat, nylocas, sotetseg, xarpus, verzik};
@@ -106,6 +112,8 @@ public class TheatrePlugin extends Plugin
 	@Override
 	protected void shutDown()
 	{
+		autoPrayer.shutDown();
+
 		for (Room room : rooms)
 		{
 			room.unload();
@@ -143,6 +151,8 @@ public class TheatrePlugin extends Plugin
 	@Subscribe
 	public void onGameTick(GameTick event)
 	{
+		autoPrayer.onGameTick();
+
 		if (tobActive)
 		{
 			partySize = 0;
@@ -183,6 +193,8 @@ public class TheatrePlugin extends Plugin
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged gameStateChanged)
 	{
+		autoPrayer.onGameStateChanged(gameStateChanged);
+
 		bloat.onGameStateChanged(gameStateChanged);
 		nylocas.onGameStateChanged(gameStateChanged);
 		xarpus.onGameStateChanged(gameStateChanged);
@@ -243,6 +255,7 @@ public class TheatrePlugin extends Plugin
 	@Subscribe
 	public void onProjectileMoved(ProjectileMoved event)
 	{
+		autoPrayer.onProjectileMoved(event);
 		sotetseg.onProjectileMoved(event);
 		verzik.onProjectileMoved(event);
 	}

@@ -56,6 +56,18 @@ public interface TheatreConfig extends Config
 
 	@ConfigItem(
 		position = 101,
+		keyName = "autoPrayer",
+		name = "Automatic Protection Prayer",
+		description = "Automatically activates the appropriate defensive prayer and restores it after prayer-disabling attacks. Xarpus is excluded because its attack is typeless.",
+		section = prayerSection
+	)
+	default boolean autoPrayer()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		position = 102,
 		keyName = "prayerHelper",
 		name = "Prayer Helper",
 		description = "Display prayer indicator in the prayer tab or in the bottom right corner of the screen",
@@ -67,7 +79,7 @@ public interface TheatreConfig extends Config
 	}
 
 	@ConfigItem(
-		position = 102,
+		position = 103,
 		keyName = "descendingBoxes",
 			name = "Prayer Descending Boxes",
 			description = "Draws timing boxes above the prayer icons, as if you were playing Guitar Hero",
@@ -79,7 +91,7 @@ public interface TheatreConfig extends Config
 	}
 
 	@ConfigItem(
-		position = 103,
+		position = 104,
 		keyName = "indicateNonPriorityDescendingBoxes",
 			name = "Indicate Non-Priority Boxes",
 			description = "Render descending boxes for prayers that are not the priority prayer for that tick",
@@ -91,7 +103,7 @@ public interface TheatreConfig extends Config
 	}
 
 	@ConfigItem(
-		position = 104,
+		position = 105,
 		keyName = "alwaysShowPrayerHelper",
 			name = "Always Show Prayer Helper",
 			description = "Render prayer helper at all time, even when other inventory tabs are open.",
@@ -104,7 +116,7 @@ public interface TheatreConfig extends Config
 
 	@Alpha
 	@ConfigItem(
-		position = 105,
+		position = 106,
 		keyName = "prayerColor",
 			name = "Box Color",
 			description = "Color for descending box normal",
@@ -117,7 +129,7 @@ public interface TheatreConfig extends Config
 
 	@Alpha
 	@ConfigItem(
-		position = 106,
+		position = 107,
 		keyName = "prayerColorDanger",
 			name = "Box Color Danger",
 			description = "Color for descending box one tick before damage",
@@ -129,7 +141,7 @@ public interface TheatreConfig extends Config
 	}
 
 	@ConfigItem(
-		position = 107,
+		position = 108,
 		keyName = "verzikPrayerHelper",
 			name = "Verzik",
 			description = "Render prayers during the verzik fight",
@@ -141,13 +153,85 @@ public interface TheatreConfig extends Config
 	}
 
 	@ConfigItem(
-		position = 108,
+		position = 109,
 		keyName = "sotetsegPrayerHelper",
 			name = "Sotetseg",
 			description = "Render prayers during the sotetseg fight",
 		section = prayerSection
 	)
 	default boolean sotetsegPrayerHelper()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		position = 110,
+		keyName = "autoPrayerMaiden",
+		name = "Auto-pray Maiden",
+		description = "Use Protect from Magic while Maiden is active.",
+		section = prayerSection
+	)
+	default boolean autoPrayerMaiden()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		position = 111,
+		keyName = "autoPrayerBloat",
+		name = "Auto-pray Bloat",
+		description = "Use Protect from Missiles while Bloat is active.",
+		section = prayerSection
+	)
+	default boolean autoPrayerBloat()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		position = 112,
+		keyName = "autoPrayerNylocas",
+		name = "Auto-pray Nylocas",
+		description = "Follow the current Nylocas Vasilias combat form.",
+		section = prayerSection
+	)
+	default boolean autoPrayerNylocas()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		position = 113,
+		keyName = "autoPrayerSotetseg",
+		name = "Auto-pray Sotetseg",
+		description = "Use Magic by default and switch for personal red or black projectiles.",
+		section = prayerSection
+	)
+	default boolean autoPrayerSotetseg()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		position = 114,
+		keyName = "autoPrayerVerzik",
+		name = "Auto-pray Verzik",
+		description = "Follow Verzik's active phase and personal phase-three projectiles.",
+		section = prayerSection
+	)
+	default boolean autoPrayerVerzik()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		position = 115,
+		keyName = "autoPrayerDiagnostics",
+		name = "Auto-prayer Diagnostics",
+		description = "Log boss, attack source, and automatic prayer actions for Near Reality calibration.",
+		section = prayerSection
+	)
+	default boolean autoPrayerDiagnostics()
 	{
 		return false;
 	}
