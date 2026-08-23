@@ -104,10 +104,6 @@ public class MoonsOfPerilScript extends Script {
     /* ---------- Supplies ------------------------------------------------- */
     private boolean needsResupply()
     {
-        // Skip while we're already resupplying
-        if (state == net.runelite.client.plugins.microbot.moonsofperil.enums.State.RESUPPLY) {
-            return false;
-        }
         net.runelite.client.plugins.microbot.moonsofperil.handlers.BaseHandler resupply = handlers.get(net.runelite.client.plugins.microbot.moonsofperil.enums.State.RESUPPLY);
         return resupply != null && resupply.validate();
     }

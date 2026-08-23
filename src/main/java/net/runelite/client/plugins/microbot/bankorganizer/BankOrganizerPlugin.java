@@ -42,7 +42,7 @@ import net.runelite.client.plugins.microbot.Microbot;
 @Slf4j
 public class BankOrganizerPlugin extends Plugin
 {
-	public static final String version = "1.0.0";
+	public static final String version = "1.1.5";
 
 	@Inject
 	private BankOrganizerConfig config;
@@ -58,6 +58,7 @@ public class BankOrganizerPlugin extends Plugin
 
 	private final BankTagLayoutParser layoutParser = new BankTagLayoutParser();
 	private final BankTagLayoutPlanner layoutPlanner = new BankTagLayoutPlanner();
+	private final BankCategoryLayoutInferer categoryLayoutInferer = new BankCategoryLayoutInferer();
 
 	private ExecutorService executor;
 	private Future<?> task;
@@ -106,7 +107,7 @@ public class BankOrganizerPlugin extends Plugin
 		}
 
 		stopRequested = false;
-		log.info("Reading bank snapshot.");
+		log.info("Scheduling bank organization.");
 		task = currentExecutor.submit(this::runOrganizer);
 	}
 
@@ -120,10 +121,51 @@ public class BankOrganizerPlugin extends Plugin
 			}
 
 			log.info("Parsing configured bank tag layouts.");
-			List<BankTagLayoutTab> tabs = layoutParser.parse(config);
+			List<BankTagLayoutTab> configuredTabs = layoutParser.parse(config);
+
+			log.info("Opening bank.");
+			if (!actuator.ensureBankOpen())
+			{
+				throw new IllegalStateException("Could not open bank.");
+			}
+			if (stopRequested)
+			{
+				return;
+			}
+
+			log.info("Reading bank snapshot.");
+			BankSnapshot snapshot = snapshotReader.read();
+			if (stopRequested)
+			{
+				return;
+			}
+
+			List<BankTagLayoutTab> tabs = configuredTabs;
+			if (config.autoDetectFarmingTab())
+			{
+				BankCategoryLayoutInferer.Result inferred =
+					categoryLayoutInferer.infer(snapshot, configuredTabs);
+				tabs = inferred.tabs();
+				if (inferred.farmingTabIndex() > 0)
+				{
+					log.info(
+						"Learned farming destination from seed anchor: tab={} inferredItems={}.",
+						inferred.farmingTabIndex(),
+						inferred.inferredItemCount());
+					if (inferred.candidateTabCount() > 1)
+					{
+						log.warn(
+							"Seeds were found in {} real tabs; using tab {} because it has the strongest seed anchor.",
+							inferred.candidateTabCount(),
+							inferred.farmingTabIndex());
+					}
+				}
+			}
 			if (tabs.isEmpty())
 			{
-				log.warn("No active layout tabs. Enable at least one layout tab active toggle.");
+				log.warn(
+					"No layouts found. Put a seed in a real bank tab for automatic farming organization, "
+						+ "or enable a manual CSV layout tab.");
 				return;
 			}
 
@@ -132,16 +174,6 @@ public class BankOrganizerPlugin extends Plugin
 			{
 				log.warn("Resolve duplicate layout item IDs before enabling organizer: {} conflict(s).", conflicts.size());
 				return;
-			}
-			if (stopRequested)
-			{
-				return;
-			}
-
-			log.info("Opening bank.");
-			if (!actuator.ensureBankOpen())
-			{
-				throw new IllegalStateException("Could not open bank.");
 			}
 			if (stopRequested)
 			{
@@ -159,17 +191,16 @@ public class BankOrganizerPlugin extends Plugin
 				return;
 			}
 
-			log.info("Reading bank snapshot.");
-			BankSnapshot snapshot = snapshotReader.read();
-			if (stopRequested)
-			{
-				return;
-			}
-
 			runBankTagLayoutPlanner(snapshot, tabs);
 		}
 		catch (Throwable t)
 		{
+			if (stopRequested || Thread.currentThread().isInterrupted())
+			{
+				log.info("Bank Organizer cancellation completed.");
+				Thread.currentThread().interrupt();
+				return;
+			}
 			log.warn("Bank Organizer failed: {}", t.getMessage(), t);
 		}
 	}
@@ -198,6 +229,10 @@ public class BankOrganizerPlugin extends Plugin
 
 		log.info("Moving {} listed stack(s) into {} configured layout tab(s).", plan.actions().size(), plan.tabs().size());
 		BankActuator.FullOrganizeResult result = actuator.runBankTagLayoutDelta(plan, config.forceInsertVariants());
+		if (stopRequested || Thread.currentThread().isInterrupted())
+		{
+			return;
+		}
 		if (result.success())
 		{
 			log.info("Bank Organizer completed: {}", result.message());

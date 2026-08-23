@@ -36,7 +36,16 @@ public enum RotationType
 
 	public static List<RotationType> findPotentialRotations(NPC npc, int stage)
 	{
-		return lookup.stream().filter(type -> type.getZulrahPhases().get(stage).getZulrahNpc().equals(ZulrahNpc.valueOf(npc, false))).collect(Collectors.toList());
+		final ZulrahNpc observed = ZulrahNpc.valueOf(npc, false);
+		if (observed == null || stage < 0)
+		{
+			return new ArrayList<>();
+		}
+
+		return lookup.stream()
+			.filter(type -> stage < type.getZulrahPhases().size())
+			.filter(type -> type.getZulrahPhases().get(stage).getZulrahNpc().equals(observed))
+			.collect(Collectors.toList());
 	}
 
 	private static ZulrahPhase add(ZulrahType type, ZulrahLocation zulrahLocation, StandLocation standLocation, StandLocation stallLocation, Prayer prayer, int phaseTicks)

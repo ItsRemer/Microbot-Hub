@@ -26,6 +26,7 @@ public enum SlayerLocation {
     CATACOMBS_DAGANNOTH("catacombs dagannoth", "Catacombs - Dagannoth", new WorldPoint(1674,9997,0)),
     CATACOMBS_MUTATED_BLOODVELDS("catacombs mutated bloodvelds", "Catacombs - Mutated Bloodvelds", new WorldPoint(1691, 10015, 0)),
     CATACOMBS_BRUTAL_BLUE_DRAGONS("catacombs brutal blue dragons", "Catacombs - Brutal Blue Dragons", new WorldPoint(1634, 10075, 0)),
+    CATACOMBS_HILL_GIANTS("catacombs hill giants", "Catacombs - Hill Giants", new WorldPoint(1663, 10068, 0)),
 
     // Slayer Tower
     SLAYER_TOWER("slayer tower", "Slayer Tower", new WorldPoint(3429, 3534, 0)),

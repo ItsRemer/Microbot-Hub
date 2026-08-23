@@ -16,21 +16,24 @@ import java.util.Set;
 import javax.inject.Inject;
 import net.runelite.api.Client;
 import net.runelite.api.ItemComposition;
+import net.runelite.api.ScriptID;
+import net.runelite.api.VarClientInt;
 import net.runelite.api.Varbits;
+import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.plugins.microbot.Microbot;
 import net.runelite.client.plugins.microbot.util.Global;
 import net.runelite.client.plugins.microbot.util.bank.Rs2Bank;
 import net.runelite.client.plugins.microbot.util.inventory.Rs2ItemModel;
-import net.runelite.client.plugins.microbot.util.misc.Rs2UiHelper;
 import net.runelite.client.plugins.microbot.util.widget.Rs2Widget;
 
 final class BankActuator
 {
-	private static final int BANK_GROUP_ID = 12;
-	private static final int BANK_INSERT_BUTTON_CHILD_ID = 17;
 	private static final int BANK_TAB_CONTAINER_DYNAMIC_MAIN_INDEX = 10;
+	private static final int MAX_DRAG_ATTEMPTS = 3;
+	private static final int MAX_SCROLL_ATTEMPTS = 6;
+	private static final int BANK_ITEM_VIEWPORT_MARGIN = 8;
 	private static final int[] TAB_COUNT_VARBITS = {
 		Varbits.BANK_TAB_ONE_COUNT,
 		Varbits.BANK_TAB_TWO_COUNT,
@@ -47,6 +50,7 @@ final class BankActuator
 	private final ItemManager itemManager;
 	private final BankSnapshotReader snapshotReader;
 	private final Map<Integer, String> itemNameCache = new HashMap<>();
+	private String lastScrollFailure = "";
 
 	@Inject
 	BankActuator(Client client, ItemManager itemManager, BankSnapshotReader snapshotReader)
@@ -81,7 +85,7 @@ final class BankActuator
 			return ActuatorResult.ok("Bank rearrange mode is already Insert.");
 		}
 
-		if (!Rs2Widget.clickWidget(BANK_GROUP_ID, BANK_INSERT_BUTTON_CHILD_ID))
+		if (!Rs2Widget.clickWidget(InterfaceID.Bankmain.SWAP_INSERT))
 		{
 			return ActuatorResult.fail("Could not click bank Insert mode.");
 		}
@@ -164,16 +168,19 @@ final class BankActuator
 		int beforeCount = tabCount(newTabIndex);
 		int beforeSourceCount = sourceTab > 0 ? tabCount(sourceTab) : 0;
 
-		if (!Rs2Bank.scrollBankToSlot(item.getSlot()))
+		if (!scrollBankItemIntoView(item.getSlot()))
 		{
-			return ActuatorResult.fail("Could not scroll source item into view.");
+			return ActuatorResult.fail("Could not scroll source item into view. " + lastScrollFailure);
 		}
 
-		Rectangle source = Rs2Bank.getItemBounds(item.getSlot());
-		Rectangle target = tabBounds(newTabTargetDynamicIndex());
-		if (!inCanvas(source) || !inCanvas(target))
+		Rectangle source = awaitVisibleItemBounds(item.getSlot());
+		Rectangle target = visibleTabBounds(newTabTargetDynamicIndex());
+		if (source == null || target == null)
 		{
-			return ActuatorResult.fail("Source or new-tab bounds were outside the canvas.");
+			return ActuatorResult.fail(boundsFailure(
+				"Source or new-tab target had no visible canvas area.",
+				Rs2Bank.getItemBounds(item.getSlot()),
+				tabBounds(newTabTargetDynamicIndex())));
 		}
 
 		int originalQuantity = item.getQuantity();
@@ -197,57 +204,78 @@ final class BankActuator
 		{
 			return ActuatorResult.ok("Item is already in main tab.");
 		}
-		if (sourceTab > 9 || tabCount(sourceTab) <= 0)
+		String lastFailure = "Main-tab drag was not verified.";
+		for (int attempt = 1; attempt <= MAX_DRAG_ATTEMPTS; attempt++)
 		{
-			return ActuatorResult.fail("Source tab " + sourceTab + " does not exist.");
-		}
-
-		ActuatorResult sourceTabOpen = openTab(sourceTab);
-		if (!sourceTabOpen.success())
-		{
-			return sourceTabOpen;
-		}
-
-		Rs2ItemModel item = findBankItem(itemId);
-		if (item == null)
-		{
-			return ActuatorResult.fail("Item " + itemId + " is not in the bank.");
-		}
-
-		BankSnapshot beforeSnapshot = snapshotReader.read();
-		int beforeMainCount = beforeSnapshot.mainTabCount();
-		int beforeSourceCount = tabCount(sourceTab);
-		int originalQuantity = item.getQuantity();
-		if (!Rs2Bank.scrollBankToSlot(item.getSlot()))
-		{
-			return ActuatorResult.fail("Could not scroll source item into view.");
-		}
-
-		Rectangle source = Rs2Bank.getItemBounds(item.getSlot());
-		Rectangle target = tabBounds(BANK_TAB_CONTAINER_DYNAMIC_MAIN_INDEX);
-		if (!inCanvas(source) || !inCanvas(target))
-		{
-			return ActuatorResult.fail("Source or main tab bounds were outside the canvas.");
-		}
-
-		Microbot.drag(source, target);
-		boolean verified = Global.sleepUntil(() -> {
-			if (tabCount(sourceTab) >= beforeSourceCount || quantityFor(itemId) != originalQuantity)
+			BankSnapshot.BankStack current = stackByItemId(snapshotReader.read(), itemId);
+			if (current == null)
 			{
-				return false;
+				return ActuatorResult.fail("Item " + itemId + " is not in the bank.");
 			}
-			try
+			if (current.tab() <= 0)
 			{
-				return snapshotReader.read().mainTabCount() > beforeMainCount;
+				return ActuatorResult.ok("Item is already in main tab.");
 			}
-			catch (Throwable ignored)
+
+			final int currentSourceTab = current.tab();
+			if (currentSourceTab > 9 || tabCount(currentSourceTab) <= 0)
 			{
-				return false;
+				return ActuatorResult.fail("Source tab " + currentSourceTab + " does not exist.");
 			}
-		}, 5000);
-		return verified
-			? ActuatorResult.ok("Dragged item to main tab.")
-			: ActuatorResult.fail("Main-tab drag was not verified.");
+			ActuatorResult sourceTabOpen = openTab(currentSourceTab);
+			if (!sourceTabOpen.success())
+			{
+				return sourceTabOpen;
+			}
+
+			Rs2ItemModel item = findBankItem(itemId);
+			if (item == null)
+			{
+				return ActuatorResult.fail("Item " + itemId + " is not in the bank.");
+			}
+
+			final int beforeMainCount = snapshotReader.read().mainTabCount();
+			final int beforeSourceCount = tabCount(currentSourceTab);
+			final int originalQuantity = item.getQuantity();
+			if (!scrollBankItemIntoView(item.getSlot()))
+			{
+				lastFailure = "Could not scroll source item into view. " + lastScrollFailure;
+				continue;
+			}
+
+			Rectangle source = awaitVisibleItemBounds(item.getSlot());
+			Rectangle target = visibleTabBounds(BANK_TAB_CONTAINER_DYNAMIC_MAIN_INDEX);
+			if (source == null || target == null)
+			{
+				lastFailure = boundsFailure(
+					"Source or main-tab target had no visible canvas area.",
+					Rs2Bank.getItemBounds(item.getSlot()),
+					tabBounds(BANK_TAB_CONTAINER_DYNAMIC_MAIN_INDEX));
+				continue;
+			}
+
+			Microbot.drag(source, target);
+			boolean verified = Global.sleepUntil(() -> {
+				if (tabCount(currentSourceTab) >= beforeSourceCount || quantityFor(itemId) != originalQuantity)
+				{
+					return false;
+				}
+				try
+				{
+					return snapshotReader.read().mainTabCount() > beforeMainCount;
+				}
+				catch (Throwable ignored)
+				{
+					return false;
+				}
+			}, 5000);
+			if (verified)
+			{
+				return ActuatorResult.ok("Dragged item to main tab on attempt " + attempt + ".");
+			}
+			lastFailure = "Main-tab drag was not verified.";
+		}
+		return ActuatorResult.fail(lastFailure + " Attempts=" + MAX_DRAG_ATTEMPTS + ".");
 	}
 
 	ActuatorResult dragItemFromTabToExistingTab(int itemId, int sourceTab, int tabIndex)
@@ -265,53 +293,90 @@ final class BankActuator
 			return ActuatorResult.ok("Item is already in destination tab " + tabIndex + ".");
 		}
 
-		ActuatorResult sourceTabOpen = openTab(sourceTab);
-		if (!sourceTabOpen.success())
+		String lastFailure = "Existing-tab drag was not verified.";
+		for (int attempt = 1; attempt <= MAX_DRAG_ATTEMPTS; attempt++)
 		{
-			return sourceTabOpen;
-		}
-
-		Rs2ItemModel item = findBankItem(itemId);
-		if (item == null)
-		{
-			return ActuatorResult.fail("Item " + itemId + " is not in the bank.");
-		}
-
-		int beforeCount = tabCount(tabIndex);
-		int beforeSourceCount = sourceTab > 0 ? tabCount(sourceTab) : 0;
-		int originalQuantity = item.getQuantity();
-		if (!Rs2Bank.scrollBankToSlot(item.getSlot()))
-		{
-			return ActuatorResult.fail("Could not scroll source item into view.");
-		}
-
-		Rectangle source = Rs2Bank.getItemBounds(item.getSlot());
-		Rectangle target = tabBounds(BANK_TAB_CONTAINER_DYNAMIC_MAIN_INDEX + tabIndex);
-		if (!inCanvas(source) || !inCanvas(target))
-		{
-			return ActuatorResult.fail("Source or destination tab bounds were outside the canvas.");
-		}
-
-		Microbot.drag(source, target);
-		boolean verified = Global.sleepUntil(() -> {
-			if (quantityFor(itemId) != originalQuantity)
+			BankSnapshot.BankStack current = stackByItemId(snapshotReader.read(), itemId);
+			if (current == null)
 			{
-				return false;
+				return ActuatorResult.fail("Item " + itemId + " is not in the bank.");
 			}
-			try
+			if (current.tab() == tabIndex)
 			{
-				BankSnapshot.BankStack moved = stackByItemId(snapshotReader.read(), itemId);
-				return moved != null && moved.tab() == tabIndex && tabCount(tabIndex) > beforeCount
-					&& (sourceTab <= 0 || sourceTab == tabIndex || tabCount(sourceTab) < beforeSourceCount);
+				return ActuatorResult.ok("Item is already in destination tab " + tabIndex + ".");
 			}
-			catch (Throwable ignored)
+
+			final int currentSourceTab = current.tab();
+			ActuatorResult sourceTabOpen = openTab(currentSourceTab);
+			if (!sourceTabOpen.success())
 			{
-				return false;
+				return sourceTabOpen;
 			}
-		}, 5000);
-		return verified
-			? ActuatorResult.ok("Dragged item to existing tab " + tabIndex + ".")
-			: ActuatorResult.fail("Existing-tab drag was not verified.");
+
+			Rs2ItemModel item = findBankItem(itemId);
+			if (item == null)
+			{
+				return ActuatorResult.fail("Item " + itemId + " is not in the bank.");
+			}
+
+			final int beforeCount = tabCount(tabIndex);
+			final int beforeSourceCount = currentSourceTab > 0 ? tabCount(currentSourceTab) : 0;
+			final int originalQuantity = item.getQuantity();
+			if (!scrollBankItemIntoView(item.getSlot()))
+			{
+				lastFailure = "Could not scroll source item into view. " + lastScrollFailure;
+				continue;
+			}
+
+			Rectangle source = awaitVisibleItemBounds(item.getSlot());
+			Rectangle target = visibleTabBounds(BANK_TAB_CONTAINER_DYNAMIC_MAIN_INDEX + tabIndex);
+			if (source == null || target == null)
+			{
+				lastFailure = boundsFailure(
+					"Source or destination-tab target had no visible canvas area.",
+					Rs2Bank.getItemBounds(item.getSlot()),
+					tabBounds(BANK_TAB_CONTAINER_DYNAMIC_MAIN_INDEX + tabIndex));
+				continue;
+			}
+
+			Microbot.drag(source, target);
+			boolean verified = Global.sleepUntil(() -> {
+				if (quantityFor(itemId) != originalQuantity)
+				{
+					return false;
+				}
+				try
+				{
+					BankSnapshot.BankStack moved = stackByItemId(snapshotReader.read(), itemId);
+					return moved != null && moved.tab() == tabIndex && tabCount(tabIndex) > beforeCount
+						&& (currentSourceTab <= 0
+							|| tabCount(currentSourceTab) < beforeSourceCount);
+				}
+				catch (Throwable ignored)
+				{
+					return false;
+				}
+			}, 5000);
+			if (verified)
+			{
+				return ActuatorResult.ok(
+					"Dragged item to existing tab " + tabIndex + " on attempt " + attempt + ".");
+			}
+			BankSnapshot afterAttempt = safeSnapshot();
+			BankSnapshot.BankStack afterStack =
+				afterAttempt == null ? null : stackByItemId(afterAttempt, itemId);
+			lastFailure = "Existing-tab drag was not verified"
+				+ " item=" + itemId
+				+ " name='" + current.name() + "'"
+				+ " sourceTab=" + currentSourceTab
+				+ " targetTab=" + tabIndex
+				+ " actualTab=" + (afterStack == null ? "missing" : afterStack.tab())
+				+ " sourceCount=" + beforeSourceCount + "->"
+				+ (currentSourceTab > 0 ? tabCount(currentSourceTab) : 0)
+				+ " targetCount=" + beforeCount + "->" + tabCount(tabIndex)
+				+ " quantity=" + originalQuantity + "->" + quantityFor(itemId) + ".";
+		}
+		return ActuatorResult.fail(lastFailure + " Attempts=" + MAX_DRAG_ATTEMPTS + ".");
 	}
 
 	FullOrganizeResult runBankTagLayoutDelta(BankTagLayoutPlan plan, boolean forceInsertVariants)
@@ -581,18 +646,21 @@ final class BankActuator
 		}
 	}
 
-	private static ActuatorResult dragItemWithinOpenTab(BankSnapshot.BankStack sourceStack, BankSnapshot.BankStack targetStack)
+	private ActuatorResult dragItemWithinOpenTab(BankSnapshot.BankStack sourceStack, BankSnapshot.BankStack targetStack)
 	{
-		if (!Rs2Bank.scrollBankToSlot(sourceStack.slot()))
+		if (!scrollBankItemIntoView(sourceStack.slot()))
 		{
-			return ActuatorResult.fail("Could not scroll source item into view.");
+			return ActuatorResult.fail("Could not scroll source item into view. " + lastScrollFailure);
 		}
 
-		Rectangle source = Rs2Bank.getItemBounds(sourceStack.slot());
-		Rectangle target = Rs2Bank.getItemBounds(targetStack.slot());
-		if (!inCanvas(source) || !inCanvas(target))
+		Rectangle source = awaitVisibleItemBounds(sourceStack.slot());
+		Rectangle target = visibleBankItemBounds(targetStack.slot());
+		if (source == null || target == null)
 		{
-			return ActuatorResult.fail("Source or target slot bounds were outside the canvas.");
+			return ActuatorResult.fail(boundsFailure(
+				"Source or target slot had no visible canvas area.",
+				Rs2Bank.getItemBounds(sourceStack.slot()),
+				Rs2Bank.getItemBounds(targetStack.slot())));
 		}
 
 		Microbot.drag(source, target);
@@ -663,9 +731,268 @@ final class BankActuator
 		return tab == null ? null : tab.getBounds();
 	}
 
-	private static boolean inCanvas(Rectangle rectangle)
+	private static Rectangle visibleTabBounds(int dynamicIndex)
 	{
-		return rectangle != null && Rs2UiHelper.isRectangleWithinCanvas(rectangle);
+		return visibleCanvasBounds(tabBounds(dynamicIndex));
+	}
+
+	private Rectangle awaitVisibleItemBounds(int slot)
+	{
+		Global.sleepUntil(() -> visibleBankItemBounds(slot) != null, 2500);
+		return visibleBankItemBounds(slot);
+	}
+
+	private boolean scrollBankItemIntoView(int slot)
+	{
+		lastScrollFailure = "";
+		Rs2Bank.scrollBankToSlot(slot);
+		for (int attempt = 0; attempt < MAX_SCROLL_ATTEMPTS; attempt++)
+		{
+			if (Thread.currentThread().isInterrupted())
+			{
+				lastScrollFailure = "Scroll interrupted.";
+				return false;
+			}
+
+			BankItemView view = readBankItemView(slot);
+			if (view == null)
+			{
+				lastScrollFailure = "No bank item widget was available for slot=" + slot
+					+ " tab=" + Rs2Bank.getCurrentTab() + ".";
+				Global.sleep(250);
+				continue;
+			}
+			if (clipToViewport(view.itemBounds, view.viewportBounds) != null)
+			{
+				return true;
+			}
+
+			int requestedScroll = scrollTargetFor(
+				view.itemBounds,
+				view.viewportBounds,
+				view.scrollY);
+
+			int appliedScroll = applyBankScroll(requestedScroll);
+			if (appliedScroll < 0)
+			{
+				lastScrollFailure = "Could not apply bank scroll for slot=" + slot + " "
+					+ view.describe(Rs2Bank.getCurrentTab()) + ".";
+				Global.sleep(250);
+				continue;
+			}
+			boolean visible = Global.sleepUntil(() -> visibleBankItemBounds(slot) != null, 1500);
+			if (visible)
+			{
+				return true;
+			}
+
+			lastScrollFailure = "Item remained outside the bank viewport after attempt="
+				+ (attempt + 1) + "/" + MAX_SCROLL_ATTEMPTS
+				+ " requestedScroll=" + requestedScroll
+				+ " appliedScroll=" + appliedScroll
+				+ " " + view.describe(Rs2Bank.getCurrentTab()) + ".";
+
+			// Re-run the bundled helper as a layout refresh fallback. Tab switches can
+			// update the selected varbit before the dynamic item children are reflowed.
+			Rs2Bank.scrollBankToSlot(slot);
+			Global.sleep(250);
+		}
+		return visibleBankItemBounds(slot) != null;
+	}
+
+	private BankItemView readBankItemView(int slot)
+	{
+		return Microbot.getClientThread().runOnClientThreadOptional(() -> {
+			Widget container = client.getWidget(InterfaceID.Bankmain.ITEMS);
+			if (container == null)
+			{
+				return null;
+			}
+
+			Widget[] items = container.getDynamicChildren();
+			if (items == null || slot < 0 || slot >= items.length || items[slot] == null)
+			{
+				return null;
+			}
+
+			Rectangle viewport = container.getBounds().intersection(
+				new Rectangle(0, 0, client.getCanvasWidth(), client.getCanvasHeight()));
+			if (viewport.width < 4 || viewport.height < 4)
+			{
+				return null;
+			}
+
+			return new BankItemView(
+				items[slot].getBounds(),
+				viewport,
+				container.getScrollY(),
+				container.getScrollHeight(),
+				container.getHeight());
+		}).orElse(null);
+	}
+
+	private int applyBankScroll(int requestedScroll)
+	{
+		return Microbot.getClientThread().runOnClientThreadOptional(() -> {
+			Widget container = client.getWidget(InterfaceID.Bankmain.ITEMS);
+			if (container == null)
+			{
+				return -1;
+			}
+
+			int scrollY = Math.max(0, requestedScroll);
+
+			client.setVarcIntValue(VarClientInt.BANK_SCROLL, scrollY);
+			container.setScrollY(scrollY);
+			client.runScript(
+				ScriptID.UPDATE_SCROLLBAR,
+				InterfaceID.Bankmain.SCROLLBAR,
+				InterfaceID.Bankmain.ITEMS,
+				scrollY);
+			return scrollY;
+		}).orElse(-1);
+	}
+
+	private Rectangle visibleBankItemBounds(int slot)
+	{
+		BankItemView view = readBankItemView(slot);
+		return view == null ? null : clipToViewport(view.itemBounds, view.viewportBounds);
+	}
+
+	static int scrollTargetFor(
+		Rectangle itemBounds,
+		Rectangle viewportBounds,
+		int currentScroll)
+	{
+		if (itemBounds == null || viewportBounds == null)
+		{
+			return currentScroll;
+		}
+
+		int target = currentScroll;
+		int viewportTop = viewportBounds.y + BANK_ITEM_VIEWPORT_MARGIN;
+		int viewportBottom = viewportBounds.y + viewportBounds.height - BANK_ITEM_VIEWPORT_MARGIN;
+		if (itemBounds.y < viewportTop)
+		{
+			target += itemBounds.y - viewportTop;
+		}
+		else if (itemBounds.y + itemBounds.height > viewportBottom)
+		{
+			target += itemBounds.y + itemBounds.height - viewportBottom;
+		}
+
+		target = Math.max(0, target);
+		return target;
+	}
+
+	static Rectangle clipToViewport(Rectangle rectangle, Rectangle viewport)
+	{
+		if (rectangle == null || viewport == null)
+		{
+			return null;
+		}
+
+		Rectangle safeViewport = new Rectangle(
+			viewport.x + BANK_ITEM_VIEWPORT_MARGIN,
+			viewport.y + BANK_ITEM_VIEWPORT_MARGIN,
+			Math.max(0, viewport.width - BANK_ITEM_VIEWPORT_MARGIN * 2),
+			Math.max(0, viewport.height - BANK_ITEM_VIEWPORT_MARGIN * 2));
+		Rectangle visible = rectangle.intersection(safeViewport);
+		int minimumVisibleWidth = Math.min(12, rectangle.width);
+		int minimumVisibleHeight = Math.min(12, rectangle.height);
+		if (visible.width < minimumVisibleWidth || visible.height < minimumVisibleHeight)
+		{
+			return null;
+		}
+
+		int insetX = Math.min(2, Math.max(0, (visible.width - 1) / 2));
+		int insetY = Math.min(2, Math.max(0, (visible.height - 1) / 2));
+		return new Rectangle(
+			visible.x + insetX,
+			visible.y + insetY,
+			visible.width - insetX * 2,
+			visible.height - insetY * 2);
+	}
+
+	static Rectangle clipToCanvas(Rectangle rectangle, int canvasWidth, int canvasHeight)
+	{
+		if (rectangle == null || canvasWidth <= 0 || canvasHeight <= 0)
+		{
+			return null;
+		}
+
+		Rectangle visible = rectangle.intersection(new Rectangle(0, 0, canvasWidth, canvasHeight));
+		if (visible.width < 4 || visible.height < 4)
+		{
+			return null;
+		}
+
+		int insetX = Math.min(2, Math.max(0, (visible.width - 1) / 2));
+		int insetY = Math.min(2, Math.max(0, (visible.height - 1) / 2));
+		return new Rectangle(
+			visible.x + insetX,
+			visible.y + insetY,
+			visible.width - insetX * 2,
+			visible.height - insetY * 2);
+	}
+
+	private static Rectangle visibleCanvasBounds(Rectangle rectangle)
+	{
+		return clipToCanvas(
+			rectangle,
+			Microbot.getClient().getCanvasWidth(),
+			Microbot.getClient().getCanvasHeight());
+	}
+
+	private static String boundsFailure(String reason, Rectangle source, Rectangle target)
+	{
+		return reason
+			+ " source=" + rectangleText(source)
+			+ " target=" + rectangleText(target)
+			+ " canvas=" + Microbot.getClient().getCanvasWidth()
+			+ "x" + Microbot.getClient().getCanvasHeight();
+	}
+
+	private static String rectangleText(Rectangle rectangle)
+	{
+		if (rectangle == null)
+		{
+			return "null";
+		}
+		return rectangle.x + "," + rectangle.y + "," + rectangle.width + "," + rectangle.height;
+	}
+
+	private static final class BankItemView
+	{
+		private final Rectangle itemBounds;
+		private final Rectangle viewportBounds;
+		private final int scrollY;
+		private final int scrollHeight;
+		private final int viewportHeight;
+
+		private BankItemView(
+			Rectangle itemBounds,
+			Rectangle viewportBounds,
+			int scrollY,
+			int scrollHeight,
+			int viewportHeight)
+		{
+			this.itemBounds = itemBounds;
+			this.viewportBounds = viewportBounds;
+			this.scrollY = scrollY;
+			this.scrollHeight = scrollHeight;
+			this.viewportHeight = viewportHeight;
+		}
+
+		private String describe(int currentTab)
+		{
+			return "tab=" + currentTab
+				+ " item=" + rectangleText(itemBounds)
+				+ " viewport=" + rectangleText(viewportBounds)
+				+ " scrollY=" + scrollY
+				+ " scrollHeight=" + scrollHeight
+				+ " viewportHeight=" + viewportHeight;
+		}
 	}
 
 	private static String joinSteps(List<String> steps)

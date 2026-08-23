@@ -23,6 +23,7 @@ public interface MotherloadMineConfig extends Config
 	String useDepositAll = "useDepositAll";
 	String antiCrash = "antiCrash";
 	String dropGems = "dropGems";
+	String useVirtualCrystalPickaxe = "useVirtualCrystalPickaxe";
 	String useUpstairsMine = "useUpstairsMine";
 	String useUpstairsHopper = "useUpstairsHopper";
 	String miningArea = "miningArea";
@@ -100,6 +101,18 @@ public interface MotherloadMineConfig extends Config
 	default boolean dropGems()
 	{
 		return false;
+	}
+
+	@ConfigItem(
+		keyName = useVirtualCrystalPickaxe,
+		name = "Crystal Pickaxe Relic",
+		description = "Use Near-Reality's virtual crystal pickaxe without carrying or equipping a pickaxe",
+		position = 5,
+		section = generalSection
+	)
+	default boolean useVirtualCrystalPickaxe()
+	{
+		return Boolean.getBoolean("nearreality.enabled");
 	}
 
 	// Mine upstairs

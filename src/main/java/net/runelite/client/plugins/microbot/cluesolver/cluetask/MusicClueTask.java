@@ -57,7 +57,7 @@ public class MusicClueTask extends ClueTask {
 
         log.info("Submitting walking task to background executor for location: {}", location);
 
-            boolean startedWalking = Rs2Walker.walkTo(location, 1);
+            boolean startedWalking = travelTo(location, 1);
             if (!startedWalking) {
                 log.error("Failed to initiate walking to location: {}", location);
                 completeTask(false);

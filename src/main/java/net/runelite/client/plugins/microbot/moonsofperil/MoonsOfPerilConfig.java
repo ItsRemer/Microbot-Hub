@@ -111,12 +111,12 @@ public interface MoonsOfPerilConfig extends Config {
 
     @ConfigItem(
             keyName = "cookedBreamMinimum",
-            name = "Cooked Bream Minimum",
-            description = "The minimum cooked bream to hold in inventory before bossing",
+            name = "Cooked Moss Lizard Minimum",
+            description = "The minimum cooked moss lizards to hold in inventory before bossing",
             position = 2,
             section = resupplySection
     )
-    default int cookedBreamMinimum()
+    default int cookedLizardMinimum()
     {
         return 10;
     }

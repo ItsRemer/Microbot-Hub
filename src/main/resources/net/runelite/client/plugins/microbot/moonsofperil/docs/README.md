@@ -8,7 +8,7 @@ Babysit until you are 100% comfortable.Run the latest nightly build.
 - +17.5 % combat experience boost means fast training
 - Infinite supplies → no banking required
 - Gear rewards = strong GP/hour
-- Passive fishing & cooking XP
+- Passive Hunter & Cooking XP
 
 # Prerequisites For Using The Plugin
 - Turn on Quality Of Live (QoL) plugin and enable:
@@ -21,11 +21,11 @@ Babysit until you are 100% comfortable.Run the latest nightly build.
 - Base 70+ combat stats (Att/Str/Def/HP)
 - Stable connection & low ping world
 - Perilous Moons quest completed
-- 50+ Fishing & CookingOne 
+- 20+ Hunter and 30+ Cooking
 
 ## Script Sequence
 1. Start inside Neypotzli
-2. Auto-stocks food and potions
+2. Auto-stocks food by trapping and cooking moss lizards, and makes moonlight potions
 3. Boss order: Eclipse → Blue → Blood (optimal GP/hr)
 4. Claim rewards chest, then repeat
 
@@ -50,4 +50,4 @@ The script sits on “Idle”. What now?
 - If it still idles, create a brand-new inventory setup and re-select it.
 
 ## How do I report a bug?
-- Enable Debug Logs in the plugin configuration, record a clip or video, and post it in the discord Bug Reports channel, following the Microbot template for Bug Reporting. 
+- Enable Debug Logs in the plugin configuration, record a clip or video, and post it in the discord Bug Reports channel, following the Microbot template for Bug Reporting.

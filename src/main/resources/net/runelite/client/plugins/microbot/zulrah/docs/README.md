@@ -14,6 +14,11 @@ Microbot's Zulrah Helper augments the fight by tracking rotations, warning about
 3. Enter a Zulrah instance; the overlays automatically activate once the boss spawns.
 4. Follow the rotation guidance and prayer prompts.
 
+The helper calibrates its scene coordinates from Zulrah's initial north spawn, so relocated
+or non-top-level instances such as Near Reality are supported. Phase matching waits for
+the surfaced form and location after a dive, which supports servers that update Zulrah
+after the dive animation event.
+
 ## Credits
 
 The original creator that created the plugin for OpenOSRS

@@ -76,7 +76,7 @@ final class BankSnapshotReader
 				item.getQuantity(),
 				item.getSlot(),
 				i,
-				tabForIndex(i, tabCounts),
+				tabForIndex(i, bankItems.size(), tabCounts),
 				composition.isStackable(),
 				composition.isTradeable(),
 				composition.isGeTradeable(),
@@ -96,18 +96,16 @@ final class BankSnapshotReader
 		return counts;
 	}
 
-	private static int mainTabCount(int stackCount, int[] tabCounts)
+	static int tabForIndex(int index, int stackCount, int[] tabCounts)
 	{
-		int tabbed = 0;
-		for (int count : tabCounts)
+		if (index < 0 || index >= stackCount)
 		{
-			tabbed += count;
+			return 0;
 		}
-		return Math.max(0, stackCount - tabbed);
-	}
 
-	private static int tabForIndex(int index, int[] tabCounts)
-	{
+		// The bank item container stores real-tab stacks first, followed by
+		// un-tabbed stacks from Main. This is also the ordering used by
+		// Rs2Bank#getItemTabForBankItem.
 		int cursor = 0;
 		for (int i = 0; i < tabCounts.length; i++)
 		{

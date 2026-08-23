@@ -70,6 +70,7 @@ final class BankTagLayoutPlanner
 		{
 			addForcedVariantTargets(snapshot, tabs, targetByItemId, itemNameLookup);
 		}
+		Target junkTarget = findJunkTarget(tabs);
 
 		List<BankTagLayoutMoveAction> actions = new ArrayList<>();
 		int matched = 0;
@@ -81,6 +82,21 @@ final class BankTagLayoutPlanner
 			if (target == null)
 			{
 				unlisted++;
+				if (junkTarget != null)
+				{
+					if (stack.tab() != junkTarget.tab.tabIndex())
+					{
+						actions.add(new BankTagLayoutMoveAction(
+							stack.itemId(),
+							stack.name(),
+							stack.quantity(),
+							junkTarget.tab.name(),
+							stack.tab(),
+							junkTarget.tab.tabIndex(),
+							-1));
+					}
+					continue;
+				}
 				if (activeTabIndexes.contains(stack.tab()))
 				{
 					unlistedActiveTabbed++;
@@ -111,6 +127,18 @@ final class BankTagLayoutPlanner
 		}
 
 		return new BankTagLayoutPlan(tabs, actions, matched, unlisted, unlistedActiveTabbed);
+	}
+
+	private static Target findJunkTarget(List<BankTagLayoutTab> tabs)
+	{
+		for (BankTagLayoutTab tab : tabs)
+		{
+			if ("junk".equalsIgnoreCase(tab.name().trim()))
+			{
+				return new Target(tab, Integer.MAX_VALUE);
+			}
+		}
+		return null;
 	}
 
 	private static void addForcedVariantTargets(

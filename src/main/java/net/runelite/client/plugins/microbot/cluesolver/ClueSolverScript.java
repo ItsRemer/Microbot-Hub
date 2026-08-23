@@ -21,9 +21,11 @@ import java.util.function.Supplier;
 
 @Slf4j
 public class ClueSolverScript extends Script {
-    private Future<?> currentTask;
-    private Future<?> itemRequirementsTask;
-    private ClueScroll currentClue;
+    private volatile Future<?> currentTask;
+    private volatile Future<?> itemRequirementsTask;
+    private volatile ClueScroll currentClue;
+    private volatile ClueTask activeTask;
+    private volatile RequirementHandlerTask activeRequirementTask;
     private final ScheduledExecutorService executorService = Executors.newScheduledThreadPool(3);
 
     @Inject
@@ -81,22 +83,32 @@ public class ClueSolverScript extends Script {
 
         ClueScroll clue = clueScrollPlugin.getClue();
         if (clue != null && !clue.equals(currentClue)) {
+            cancelActiveWork("clue changed");
             currentClue = clue;
             overlay.updateTaskStatus("New Clue Detected: " + clue.getClass().getSimpleName());
             log.info("New Clue Detected: {}", clue.getClass().getSimpleName());
 
             List<ItemRequirement> requiredItems = determineRequiredItems(clue);
             if (!requiredItems.isEmpty()) {
-                if (itemRequirementsTask != null && !itemRequirementsTask.isDone()) {
-                    log.warn("Previous item requirements task is still running, skipping this clue.");
-                    return;
-                }
                 RequirementHandlerTask requirementHandlerTask = new RequirementHandlerTask(client, requiredItems, eventBus, clueScrollPlugin, clueSolverPlugin, executorService);
+                activeRequirementTask = requirementHandlerTask;
 
                 CompletableFuture<Boolean> requirementFuture = new CompletableFuture<>();
                 requirementHandlerTask.setFuture(requirementFuture);
 
-                requirementFuture.thenRun(this::onRequirementsMet)
+                ClueScroll clueForRequirements = clue;
+                requirementFuture.thenAccept(success -> {
+                            synchronized (this) {
+                                if (activeRequirementTask == requirementHandlerTask) {
+                                    activeRequirementTask = null;
+                                }
+                            }
+                            if (Boolean.TRUE.equals(success)) {
+                                onRequirementsMet(clueForRequirements);
+                            } else if (clueForRequirements.equals(currentClue)) {
+                                overlay.updateTaskStatus("Requirement fulfillment failed");
+                            }
+                        })
                         .exceptionally(ex -> {
                             log.error("Failed to fulfill requirements", ex);
                             overlay.updateTaskStatus("Requirement fulfillment failed");
@@ -109,6 +121,8 @@ public class ClueSolverScript extends Script {
             } else {
                 startClueTask(createClueTaskForClue(clue));
             }
+        } else if (clue == null && !hasActiveWork()) {
+            currentClue = null;
         } else {
             log.debug("No new clue detected or clue already being processed.");
         }
@@ -150,19 +164,21 @@ public class ClueSolverScript extends Script {
         return (taskSupplier != null) ? taskSupplier.get() : null;
     }
 
-    private void onRequirementsMet() {
-        if (currentClue != null) {
+    private void onRequirementsMet(ClueScroll clue) {
+        if (clue != null && clue.equals(currentClue)) {
+            activeRequirementTask = null;
             overlay.updateTaskStatus("Starting clue task...");
-            startClueTask(createClueTaskForClue(currentClue));
+            startClueTask(createClueTaskForClue(clue));
         }
     }
 
-    private void startClueTask(ClueTask task) {
+    private synchronized void startClueTask(ClueTask task) {
         if (task == null) {
             log.warn("No task found for clue type: {}", currentClue.getClass().getSimpleName());
             return;
         }
 
+        activeTask = task;
         currentTask = executorService.submit(() -> {
             CompletableFuture<Boolean> future = new CompletableFuture<>();
             task.setFuture(future);
@@ -172,29 +188,53 @@ public class ClueSolverScript extends Script {
                 boolean result = future.get();
                 overlay.updateTaskStatus("Clue Task completed: " + (result ? "Success" : "Failed"));
                 return result;
-            } catch (Exception e) {
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (ExecutionException e) {
                 log.error("Error executing clue task", e);
                 return false;
             } finally {
-                resetCurrentClue();
+                synchronized (this) {
+                    if (activeTask == task) {
+                        activeTask = null;
+                    }
+                }
             }
         });
     }
 
-    private void resetCurrentClue() {
-        overlay.updateTaskStatus("Waiting for new clue...");
-        currentClue = null;
+    private synchronized boolean hasActiveWork() {
+        return activeTask != null
+                || activeRequirementTask != null
+                || currentTask != null && !currentTask.isDone()
+                || itemRequirementsTask != null && !itemRequirementsTask.isDone();
     }
 
-    @Override
-    public void shutdown() {
-        super.shutdown();
+    private synchronized void cancelActiveWork(String reason) {
+        if (activeTask != null) {
+            log.info("Cancelling active {} because {}.",
+                    activeTask.getClass().getSimpleName(), reason);
+            activeTask.cancel();
+            activeTask = null;
+        }
+        if (activeRequirementTask != null) {
+            activeRequirementTask.cancel();
+            activeRequirementTask = null;
+        }
         if (currentTask != null && !currentTask.isDone()) {
             currentTask.cancel(true);
         }
         if (itemRequirementsTask != null && !itemRequirementsTask.isDone()) {
             itemRequirementsTask.cancel(true);
         }
+    }
+
+    @Override
+    public void shutdown() {
+        super.shutdown();
+        cancelActiveWork("plugin stopped");
+        currentClue = null;
         eventBus.unregister(this);
 
         overlay.updateTaskStatus("Clue Solver Script stopped");

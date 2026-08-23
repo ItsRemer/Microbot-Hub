@@ -80,7 +80,7 @@ public class EmoteClueTask extends ClueTask {
 
         log.info("Walking to clue location: {}", location);
         backgroundExecutor.submit(() -> {
-            if (!Rs2Walker.walkTo(location, 0)) {
+            if (!travelTo(location, 0)) {
                 log.error("Failed to initiate walking to location: {}", location);
                 completeTask(false);
             }
@@ -144,7 +144,7 @@ public class EmoteClueTask extends ClueTask {
             state = State.PERFORMING_EMOTES;
         } else {
             log.debug("Walking to clue location: {}", location);
-            Rs2Walker.walkTo(location, 0);
+            travelTo(location, 0);
         }
     }
 

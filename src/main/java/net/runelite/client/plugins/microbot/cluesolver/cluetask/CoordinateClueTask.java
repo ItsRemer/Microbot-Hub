@@ -21,17 +21,19 @@ import java.util.concurrent.Future;
 
 @Slf4j
 public class CoordinateClueTask extends ClueTask {
-    private Future<?> currentTask;
+    private Future<?> tickTask;
     private final CoordinateClue clue;
     private final EventBus eventBus;
     private final ExecutorService backgroundExecutor;
     private final WorldPoint location;
     private final Enemy enemy;
+    private boolean enemyEngaged;
 
     private enum State {
         WALKING_TO_LOCATION,
+        DIGGING_INITIAL,
         FIGHTING_ENEMY,
-        DIGGING,
+        DIGGING_FINAL,
         COMPLETED
     }
 
@@ -64,7 +66,7 @@ public class CoordinateClueTask extends ClueTask {
 
         log.info("Walking to clue location: {}", location);
 
-        if (!Rs2Walker.walkTo(location, 1)) {
+        if (!travelTo(location, 1)) {
             log.error("Failed to initiate walking to location: {}", location);
             completeTask(false);
         }
@@ -79,11 +81,14 @@ public class CoordinateClueTask extends ClueTask {
 
     @Subscribe
     public void onGameTick(GameTick event) {
-        if (currentTask != null && !currentTask.isDone()) {
-            log.warn("Previous task is still running, skipping this tick.");
+        if (isComplete()) {
             return;
         }
-        currentTask = backgroundExecutor.submit(() -> {
+        if (tickTask != null && !tickTask.isDone()) {
+            log.debug("Coordinate clue tick worker is still active.");
+            return;
+        }
+        tickTask = backgroundExecutor.submit(() -> {
             try {
                 processGameTick(event);
             } catch (Exception ex) {
@@ -93,6 +98,10 @@ public class CoordinateClueTask extends ClueTask {
     }
 
     private void processGameTick(GameTick event) {
+        if (isComplete() || Thread.currentThread().isInterrupted()) {
+            return;
+        }
+
         // v1.0.5 fix: client-thread-safe location read.
         net.runelite.api.coords.WorldPoint playerLocation = getPlayerLocationSafe();
         if (playerLocation == null) return;
@@ -101,20 +110,33 @@ public class CoordinateClueTask extends ClueTask {
             case WALKING_TO_LOCATION:
                 if (isWithinRadius(location, playerLocation, 5)) {
                     log.info("Arrived at coordinate clue location.");
-                    state = (enemy != null) ? State.FIGHTING_ENEMY : State.DIGGING;
+                    state = State.DIGGING_INITIAL;
+                }
+                break;
+
+            case DIGGING_INITIAL:
+                if (prepareToDig()) {
+                    if (enemy == null) {
+                        log.info("Dug at coordinate clue location.");
+                        state = State.COMPLETED;
+                        completeTask(true);
+                    } else {
+                        log.info("Dug at coordinate clue location; waiting for {}.", enemy.getText());
+                        state = State.FIGHTING_ENEMY;
+                    }
                 }
                 break;
 
             case FIGHTING_ENEMY:
                 if (enemy != null && engageEnemy()) {
                     log.info("Enemy defeated, ready to dig.");
-                    state = State.DIGGING;
+                    state = State.DIGGING_FINAL;
                 }
                 break;
 
-            case DIGGING:
+            case DIGGING_FINAL:
                 if (prepareToDig()) {
-                    log.info("Digging at clue location.");
+                    log.info("Final dig at coordinate clue location.");
                     state = State.COMPLETED;
                     completeTask(true);
                 }
@@ -135,20 +157,22 @@ public class CoordinateClueTask extends ClueTask {
     private boolean engageEnemy() {
         Rs2NpcModel targetNpc = Microbot.getRs2NpcCache().query().withName(enemy.getText()).nearestOnClientThread();
         if (targetNpc == null) {
-            log.warn("Expected enemy not found.");
-            completeTask(false);
+            return enemyEngaged;
+        }
+
+        boolean dead = Microbot.getClientThread().runOnClientThreadOptional(
+                () -> targetNpc.getNpc().isDead()).orElse(false);
+        if (dead) {
+            return true;
+        }
+
+        if (!enemyEngaged && targetNpc.click("Attack")) {
+            enemyEngaged = true;
+            log.info("Engaging enemy: {}", enemy.getText());
             return false;
         }
-        if (targetNpc.click("Attack")) {
-            log.info("Engaging enemy: {}", enemy.getText());
-            return waitForEnemyDefeat(targetNpc);
-        }
-        log.warn("Failed to attack enemy: {}", enemy.getText());
-        return false;
-    }
 
-    private boolean waitForEnemyDefeat(Rs2NpcModel targetNpc) {
-        return targetNpc.getNpc().isDead();
+        return false;
     }
 
     private boolean prepareToDig() {
@@ -170,6 +194,12 @@ public class CoordinateClueTask extends ClueTask {
 
     @Override
     protected void completeTask(boolean success) {
+        if (isComplete()) {
+            return;
+        }
+        if (tickTask != null && !tickTask.isDone()) {
+            tickTask.cancel(true);
+        }
         super.completeTask(success);
         eventBus.unregister(this);
         log.info("Coordinate clue task completed with status: {}", success ? "Success" : "Failure");

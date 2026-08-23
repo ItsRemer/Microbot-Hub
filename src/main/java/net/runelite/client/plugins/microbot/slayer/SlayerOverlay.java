@@ -81,6 +81,9 @@ public class SlayerOverlay extends OverlayPanel {
                 return Color.MAGENTA;
             case SKIPPING_TASK:
                 return Color.PINK;
+            case RECOVERING_FROM_DEATH:
+                return new Color(255, 140, 0); // Dark orange
+            case RESTORING_AT_HOME:
             case RESTORING_AT_POH:
                 return new Color(0, 191, 255); // Deep sky blue
             case DETECTING_TASK:

@@ -2,7 +2,6 @@ package net.runelite.client.plugins.microbot.cluesolver.cluetask;
 
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
-import net.runelite.api.Player;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.events.GameTick;
 import net.runelite.client.eventbus.EventBus;
@@ -11,20 +10,26 @@ import net.runelite.client.plugins.cluescrolls.ClueScrollPlugin;
 import net.runelite.client.plugins.cluescrolls.clues.CipherClue;
 import net.runelite.client.plugins.microbot.cluesolver.ClueSolverPlugin;
 import net.runelite.client.plugins.microbot.util.dialogues.Rs2Dialogue;
-import net.runelite.client.plugins.microbot.util.inventory.Rs2Inventory;
 import net.runelite.client.plugins.microbot.util.keyboard.Rs2Keyboard;
 import net.runelite.client.plugins.microbot.Microbot;
+import net.runelite.client.plugins.microbot.util.widget.Rs2Widget;
 import net.runelite.client.plugins.microbot.util.walker.Rs2Walker;
 
 import java.util.concurrent.ExecutorService;
-
-import static org.lwjgl.system.windows.User32.VK_RETURN;
+import java.util.concurrent.Future;
 
 @Slf4j
 public class CipherClueTask extends ClueTask {
+    private static final int MAX_INTERACTION_ATTEMPTS = 5;
+    private static final long DIALOGUE_TIMEOUT_MS = 15_000;
+
     private final CipherClue clue;
     private final EventBus eventBus;
     private final ExecutorService backgroundExecutor;
+    private final WorldPoint location;
+    private Future<?> tickTask;
+    private int interactionAttempts;
+    private long dialogueDeadline;
 
     private enum State {
         WALKING_TO_LOCATION,
@@ -41,6 +46,7 @@ public class CipherClueTask extends ClueTask {
         this.clue = clue;
         this.eventBus = eventBus;
         this.backgroundExecutor = backgroundExecutor;
+        this.location = clue.getLocation(clueScrollPlugin);
     }
 
     @Override
@@ -52,7 +58,6 @@ public class CipherClueTask extends ClueTask {
     }
 
     private void walkToLocation() {
-        WorldPoint location = clue.getLocation(clueScrollPlugin);
         if (location == null) {
             log.error("Clue location is null.");
             completeTask(false);
@@ -60,13 +65,10 @@ public class CipherClueTask extends ClueTask {
         }
 
         log.info("Walking to location: {}", location);
-        backgroundExecutor.submit(() -> {
-            boolean startedWalking = Rs2Walker.walkTo(location);
-            if (!startedWalking) {
-                log.error("Failed to initiate walking to location: {}", location);
-                completeTask(false);
-            }
-        });
+        if (!travelTo(location)) {
+            log.error("Failed to initiate walking to location: {}", location);
+            completeTask(false);
+        }
     }
 
     private boolean isWithinRadius(WorldPoint targetLocation, WorldPoint playerLocation, int radius) {
@@ -77,13 +79,29 @@ public class CipherClueTask extends ClueTask {
 
     @Subscribe
     public void onGameTick(GameTick event) {
-        Player player = client.getLocalPlayer();
-        WorldPoint playerLocation = player.getWorldLocation();
-        WorldPoint clueLocation = clue.getLocation(clueScrollPlugin);
+        if (isComplete()) {
+            return;
+        }
+        if (tickTask != null && !tickTask.isDone()) {
+            return;
+        }
+
+        tickTask = backgroundExecutor.submit(this::processGameTick);
+    }
+
+    private void processGameTick() {
+        if (isComplete() || Thread.currentThread().isInterrupted()) {
+            return;
+        }
+
+        WorldPoint playerLocation = getPlayerLocationSafe();
+        if (playerLocation == null) {
+            return;
+        }
 
         switch (state) {
             case WALKING_TO_LOCATION:
-                if (isWithinRadius(clueLocation, playerLocation, 5)) {
+                if (isWithinRadius(location, playerLocation, 5)) {
                     log.info("Arrived at clue location.");
                     state = State.INTERACTING_WITH_NPC;
                 }
@@ -91,8 +109,9 @@ public class CipherClueTask extends ClueTask {
 
             case INTERACTING_WITH_NPC:
                 if (interactWithNpc()) {
+                    dialogueDeadline = System.currentTimeMillis() + DIALOGUE_TIMEOUT_MS;
                     state = State.HANDLING_DIALOGUE;
-                } else {
+                } else if (++interactionAttempts >= MAX_INTERACTION_ATTEMPTS) {
                     log.warn("Failed to interact with NPC.");
                     completeTask(false);
                 }
@@ -102,8 +121,8 @@ public class CipherClueTask extends ClueTask {
                 if (handleDialogue()) {
                     state = State.COMPLETED;
                     completeTask(true);
-                } else {
-                    log.warn("Dialogue handling failed.");
+                } else if (System.currentTimeMillis() >= dialogueDeadline) {
+                    log.warn("Cipher clue dialogue timed out.");
                     completeTask(false);
                 }
                 break;
@@ -124,8 +143,7 @@ public class CipherClueTask extends ClueTask {
 
         if (npc.click("Talk-to")) {
             log.info("Interacting with NPC for cipher clue.");
-            Rs2Dialogue.sleepUntilInDialogue();
-            return handleDialogue();
+            return true;
         }
 
         log.warn("Failed to initiate interaction with NPC ID: {}", clue.getNpc());
@@ -133,37 +151,30 @@ public class CipherClueTask extends ClueTask {
     }
 
     private boolean handleDialogue() {
-        if (Rs2Dialogue.isInDialogue()) {
-            log.info("Handling cipher clue dialogue.");
-
-            while (Rs2Dialogue.hasContinue()) {
-                Rs2Dialogue.clickContinue();
-                Rs2Dialogue.sleepUntilHasContinue();
-                log.info("Clicked continue in dialogue.");
-            }
-
-            if (Rs2Inventory.contains("Challenge scroll")) {
-                Rs2Dialogue.clickContinue();
-                Rs2Dialogue.sleepUntilHasContinue();
-                log.info("Challenge scroll added to inventory.");
-            }
-
-            if (clue.getAnswer() != null && !Rs2Dialogue.hasContinue()) {
-                log.info("Answering question for cipher clue.");
-                Rs2Keyboard.typeString(clue.getAnswer());
-                Rs2Keyboard.keyPress(VK_RETURN);
-                log.info("Entered answer for cipher clue question: {}", clue.getAnswer());
-                return true;
-            }
+        if (clue.getAnswer() != null && Rs2Widget.isWidgetVisible(162, 43)) {
+            log.info("Answering cipher clue question.");
+            Rs2Keyboard.typeString(clue.getAnswer());
+            Rs2Keyboard.enter();
+            return true;
         }
 
-        log.warn("Dialogue or challenge scroll response not handled as expected.");
+        if (Rs2Dialogue.hasContinue()) {
+            Rs2Dialogue.clickContinue();
+            log.debug("Advanced cipher clue dialogue.");
+        }
+
         return false;
     }
 
     @Override
     protected void completeTask(boolean success) {
+        if (isComplete()) {
+            return;
+        }
         super.completeTask(success);
+        if (tickTask != null && !tickTask.isDone()) {
+            tickTask.cancel(true);
+        }
         eventBus.unregister(this);
         log.info("Cipher clue task completed with status: {}", success ? "Success" : "Failure");
     }

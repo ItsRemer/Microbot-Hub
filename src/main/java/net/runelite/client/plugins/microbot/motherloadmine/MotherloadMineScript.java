@@ -38,6 +38,7 @@ import net.runelite.client.plugins.microbot.util.Rs2InventorySetup;
 import net.runelite.client.plugins.microbot.util.antiban.AntibanPlugin;
 import net.runelite.client.plugins.microbot.util.antiban.Rs2Antiban;
 import net.runelite.client.plugins.microbot.util.antiban.Rs2AntibanSettings;
+import net.runelite.client.plugins.microbot.util.antiban.enums.Activity;
 import net.runelite.client.plugins.microbot.util.antiban.enums.ActivityIntensity;
 import net.runelite.client.plugins.microbot.util.bank.Rs2Bank;
 import net.runelite.client.plugins.microbot.util.camera.Rs2Camera;
@@ -118,6 +119,10 @@ public class MotherloadMineScript extends Script
     private void initialize()
     {
         log.debug("Initializing MLM runtime state");
+        if (config.useVirtualCrystalPickaxe())
+        {
+            log.info("Near-Reality crystal pickaxe relic enabled; no physical pickaxe is required");
+        }
         Rs2Antiban.antibanSetupTemplates.applyMiningSetup();
         miningSpot = MLMMiningSpot.IDLE;
         status = MLMStatus.IDLE;
@@ -156,7 +161,10 @@ public class MotherloadMineScript extends Script
             case IDLE:
                 break;
             case MINING:
-                Rs2Antiban.setActivityIntensity(Rs2Antiban.getActivity().getActivityIntensity());
+                Activity activity = Rs2Antiban.getActivity();
+                Rs2Antiban.setActivityIntensity(activity == null
+                    ? ActivityIntensity.LOW
+                    : activity.getActivityIntensity());
                 handleMining();
                 break;
             case EMPTY_SACK:
@@ -181,6 +189,9 @@ public class MotherloadMineScript extends Script
     private String[] SPEC_PICKAXES = {"dragon pickaxe", "crystal pickaxe", "infernal pickaxe"};
 
     private void handlePickaxeSpec() {
+        if (config.useVirtualCrystalPickaxe()) {
+            return;
+        }
         if (Rs2Equipment.isWearing(SPEC_PICKAXES)) {
             Rs2Combat.setSpecState(true, 1000);
         }
@@ -223,7 +234,7 @@ public class MotherloadMineScript extends Script
 
     private boolean hasRequiredTools()
     {
-		return Pickaxe.hasItem();
+		return config.useVirtualCrystalPickaxe() || Pickaxe.hasItem();
     }
 
     private void updateSackSize()
@@ -485,6 +496,10 @@ public class MotherloadMineScript extends Script
 
 	private void setupInventory() {
         log.info("Running MLM inventory setup (useInventorySetup={})", config.useInventorySetup());
+        if (config.useVirtualCrystalPickaxe()) {
+            log.info("Skipping physical pickaxe setup because the crystal pickaxe relic is enabled");
+            return;
+        }
 		if (!config.useInventorySetup()) {
 			Rs2ItemModel pickaxe = Pickaxe.getBestPickaxe();
 

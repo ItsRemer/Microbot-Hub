@@ -35,6 +35,10 @@ The **Mixology Plugin** provides automation for the Herblore Mastering Mixology 
 2. Start the plugin at the bankchest of the mastering mixology minigame room with an empty inventory
 3. Enjoy! :)
 
+If the hopper contains enough paste for any current order, the plugin starts the mixing loop immediately and uses all currently possible orders before refining more paste.
+
+Vessel interactions wait for the server's ready state and the expected inventory item. Repeated clicks are stopped if Near Reality reports an inventory-space error.
+
 ---
 
 ## Limitations

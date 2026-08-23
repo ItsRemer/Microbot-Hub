@@ -32,6 +32,8 @@ The **Vorkath Plugin** provides an automated way to fight Vorkath.
 3. Activate the plugin.
 4. Enjoy! :)
 
+On Near Reality, the plugin also detects Vorkath directly from the active private-instance world view. This allows it to resume in the arena even when the shared NPC cache has not registered that instance yet.
+
 ---
 
 ## Limitations

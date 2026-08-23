@@ -53,7 +53,7 @@ public class CrypticClueTask extends ClueTask {
 
         log.info("Walking to clue location: {}", location);
 
-            if (!Rs2Walker.walkTo(location)) {
+            if (!travelTo(location)) {
                 log.error("Failed to initiate walking to location: {}", location);
                 completeTask(false);
             }

@@ -11,10 +11,10 @@ import net.runelite.client.plugins.microbot.util.antiban.Rs2Antiban;
 import net.runelite.client.plugins.microbot.util.antiban.Rs2AntibanSettings;
 import net.runelite.client.plugins.microbot.util.antiban.enums.Activity;
 import net.runelite.client.plugins.microbot.util.antiban.enums.PlayStyle;
+import net.runelite.client.plugins.microbot.api.npc.models.Rs2NpcModel;
 import net.runelite.client.plugins.microbot.util.bank.Rs2Bank;
 import net.runelite.client.plugins.microbot.util.combat.Rs2Combat;
 import net.runelite.client.plugins.microbot.util.equipment.Rs2Equipment;
-import net.runelite.client.plugins.microbot.util.gameobject.Rs2GameObject;
 import net.runelite.client.plugins.microbot.api.tileobject.models.Rs2TileObjectModel;
 import net.runelite.client.plugins.microbot.util.inventory.Rs2Inventory;
 import net.runelite.client.plugins.microbot.util.inventory.Rs2ItemModel;
@@ -24,7 +24,6 @@ import net.runelite.client.plugins.microbot.util.walker.Rs2Walker;
 import net.runelite.client.plugins.microbot.util.widget.Rs2Widget;
 import net.runelite.client.plugins.microbot.wintertodt.enums.State;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
@@ -48,11 +47,16 @@ public class MWintertodtScript extends Script {
     static MWintertodtPlugin plugin;
     private static boolean lockState = false;
     final WorldPoint BOSS_ROOM = new WorldPoint(1630, 3982, 0);
-    final WorldPoint crateLocation = new WorldPoint(1634, 3982, 0);
-    final WorldPoint sproutingRoots = new WorldPoint(1635, 3978, 0);
+    private static final WorldPoint EAST_CRATE_LOCATION = new WorldPoint(1634, 3982, 0);
+    private static final WorldPoint EAST_SPROUTING_ROOTS = new WorldPoint(1635, 3978, 0);
+    private static final WorldPoint WEST_CRATE_LOCATION = new WorldPoint(1626, 3982, 0);
+    private static final WorldPoint WEST_SPROUTING_ROOTS = new WorldPoint(1625, 3978, 0);
+    private static final int POTION_CRATE_OBJECT_ID = 29320;
     String axe = "";
     int wintertodtHp = -1;
     private Rs2TileObjectModel brazierModel;
+    private boolean brumaPickingCancelled = false;
+    private volatile long manualWalkDiagnosticPauseUntil = 0L;
     boolean init = false;
 
     private static void changeState(State scriptState) {
@@ -63,6 +67,7 @@ public class MWintertodtScript extends Script {
         if (state == scriptState || lockState) return;
         System.out.println("Changing current script state from: " + state + " to " + scriptState);
         state = scriptState;
+        Microbot.status = "Wintertodt: " + scriptState.toString().replace('_', ' ');
         resetActions = true;
         setLockState(scriptState, lock);
         lockState = lock;
@@ -103,6 +108,7 @@ public class MWintertodtScript extends Script {
                     return;
                 }
                 if (!super.run()) return;
+                if (System.currentTimeMillis() < manualWalkDiagnosticPauseUntil) return;
                 if (Rs2AntibanSettings.actionCooldownActive) return;
 
                 long startTime = System.currentTimeMillis();
@@ -115,6 +121,7 @@ public class MWintertodtScript extends Script {
                     Rs2Antiban.antibanSetupTemplates.applyGeneralBasicSetup();
                     Rs2Antiban.setActivity(Activity.GENERAL_WOODCUTTING);
                     Rs2Antiban.setPlayStyle(PlayStyle.EXTREME_AGGRESSIVE);
+                    brumaPickingCancelled = false;
                     state = State.BANKING;
                     sleep(2000);
                     Microbot.log("Validating inventory...");
@@ -147,10 +154,10 @@ public class MWintertodtScript extends Script {
                 Rs2TileObjectModel fireBrazierModel = Microbot.getRs2TileObjectCache().query().withId(ObjectID.BURNING_BRAZIER_29314)
                         .where(o -> o.getWorldLocation().equals(config.brazierLocation().getOBJECT_BRAZIER_LOCATION())).nearest();
                 boolean playerIsLowWarmth = getWarmthLevel() < config.warmthTreshhold();
-                // if use rejuvenation potion is enabled, we should check for potions instead of food
-                boolean needBanking = !Rs2Inventory.hasItemAmount(config.rejuvenationPotions() ? "Rejuvenation potion " : config.food().getName(), config.minFood(), false, false)
-                        && playerIsLowWarmth || !Rs2Inventory.hasItemAmount(config.rejuvenationPotions() ? "Rejuvenation potion " : config.food().getName(), config.minFood(), false, false)
-                        && !isWintertodtAlive;
+                boolean needBanking = !usesRejuvenationPotions()
+                        && (!Rs2Inventory.hasItemAmount(config.food().getName(), config.minFood(), false, false)
+                        && playerIsLowWarmth || !Rs2Inventory.hasItemAmount(config.food().getName(), config.minFood(), false, false)
+                        && !isWintertodtAlive);
                 Widget wintertodtHealthbar = Rs2Widget.getWidget(396, 26);
 
                 if (wintertodtHealthbar != null && isWintertodtAlive) {
@@ -167,12 +174,15 @@ public class MWintertodtScript extends Script {
                 }
 
                 dropUnnecessaryItems();
-                shouldLightBrazier(isWintertodtAlive, needBanking, fireBrazierModel, brazierModel);
-                shouldBank(needBanking);
-                shouldEat();
+                boolean soloPriority = handleSoloPriorities();
+                if (!soloPriority) {
+                    shouldLightBrazier(isWintertodtAlive, needBanking, fireBrazierModel, brazierModel);
+                    shouldBank(needBanking);
+                    shouldEat();
+                }
                 dodgeOrbDamage();
 
-                if (!needBanking) {
+                if (!soloPriority && !needBanking) {
                     if (!isWintertodtAlive) {
                         if (state != State.ENTER_ROOM && state != State.WAITING && state != State.BANKING) {
                             setLockState(State.GLOBAL, false);
@@ -182,9 +192,14 @@ public class MWintertodtScript extends Script {
                         handleMainLoop();
                     }
                 } else {
-                    setLockState(State.BANKING, false);
+                    if (!soloPriority) {
+                        setLockState(State.BANKING, false);
+                    }
                 }
 
+                if (soloPriority && state != State.MAKE_POTIONS && state != State.HELP_PYROMANCER) {
+                    return;
+                }
 
                 switch (state) {
                     case BANKING:
@@ -237,55 +252,68 @@ public class MWintertodtScript extends Script {
                         break;
                     case FLETCH_LOGS:
                         if (Rs2Player.getAnimation() != AnimationID.FLETCHING_BOW_CUTTING || resetActions) {
-                            walkToBrazier();
-
                             Rs2ItemModel knife = Rs2Inventory.get("knife");
-                            if (knife.getSlot() != 27) {
-                                sleep(GAME_TICK_LENGTH * 2);
-                                if (Rs2Inventory.moveItemToSlot(knife, 27))
-                                    sleepUntil(() -> Rs2Inventory.slotContains(27, "knife"), 5000);
+                            if (knife == null) {
+                                Microbot.log("Cannot fletch bruma roots: knife not found");
+                                break;
                             }
-                            Rs2Inventory.combineClosest(ItemID.KNIFE, ItemID.BRUMA_ROOT);
-                            resetActions = false;
-                            sleep(GAME_TICK_LENGTH);
-                            sleepUntil(() -> Rs2Player.getAnimation() != AnimationID.FLETCHING_BOW_CUTTING, 2000);
-                            Rs2Antiban.actionCooldown();
 
+                            int rootsBefore = Rs2Inventory.count(ItemID.BRUMA_ROOT);
+                            int kindlingBefore = Rs2Inventory.count(ItemID.BRUMA_KINDLING);
+                            if (Rs2Inventory.combineClosest(ItemID.KNIFE, ItemID.BRUMA_ROOT)) {
+                                Microbot.log("Fletching bruma roots in place");
+                                sleepUntil(() -> Rs2Player.getAnimation() == AnimationID.FLETCHING_BOW_CUTTING
+                                        || Rs2Inventory.count(ItemID.BRUMA_ROOT) < rootsBefore
+                                        || Rs2Inventory.count(ItemID.BRUMA_KINDLING) > kindlingBefore, 2500);
+                                resetActions = false;
+                                Rs2Antiban.actionCooldown();
+                            }
                         }
                         break;
                     case BURN_LOGS:
                         if (!Microbot.isGainingExp || resetActions) {
-                            Rs2TileObjectModel burningBrazier = Microbot.getRs2TileObjectCache().query().withId(BURNING_BRAZIER_29314).nearest();
                             if (brokenBrazierModel != null && config.fixBrazier()) {
-                                brokenBrazierModel.click("fix");
-                                Microbot.log("Fixing brazier");
-                                sleepGaussian(300, 50);
+                                if (brokenBrazierModel.click("fix")) {
+                                    Microbot.log("Fixing brazier");
+                                    sleepUntil(() -> Microbot.getRs2TileObjectCache().query()
+                                            .withId(ObjectID.BRAZIER_29313)
+                                            .where(o -> o.getWorldLocation().equals(config.brazierLocation()
+                                                    .getOBJECT_BRAZIER_LOCATION())).nearest() == null, 8000);
+                                }
                                 return;
                             }
-                            if (burningBrazier == null && brazierModel != null && config.relightBrazier()) {
 
-
-                                brazierModel.click("light");
-                                Microbot.log("Lighting brazier");
-                                sleep(1500);
-                                return;
-                            } else {
-                                if (burningBrazier.getWorldLocation().distanceTo(Rs2Player.getWorldLocation()) > 10 && brazierModel != null && config.relightBrazier()) {
-                                    brazierModel.click("light");
+                            if (fireBrazierModel == null) {
+                                if (brazierModel != null && config.relightBrazier()
+                                        && brazierModel.click("light")) {
                                     Microbot.log("Lighting brazier");
-                                    sleep(1500);
-                                    return;
+                                    sleepUntil(() -> Microbot.getRs2TileObjectCache().query()
+                                            .withId(ObjectID.BURNING_BRAZIER_29314)
+                                            .where(o -> o.getWorldLocation().equals(config.brazierLocation()
+                                                    .getOBJECT_BRAZIER_LOCATION())).nearest() != null, 8000);
+                                }
+                                return;
+                            }
+
+                            if (hasItemsToBurn()) {
+                                int fuelBefore = Rs2Inventory.count(ItemID.BRUMA_KINDLING)
+                                        + Rs2Inventory.count(ItemID.BRUMA_ROOT);
+                                if (fireBrazierModel.click("feed")) {
+                                    Microbot.log("Feeding brazier");
+                                    resetActions = false;
+                                    sleepUntil(() -> Rs2Inventory.count(ItemID.BRUMA_KINDLING)
+                                            + Rs2Inventory.count(ItemID.BRUMA_ROOT) < fuelBefore
+                                            || Microbot.isGainingExp, 8000);
+                                    Rs2Antiban.actionCooldown();
                                 }
                             }
-                            if (burningBrazier.getWorldLocation().distanceTo(Rs2Player.getWorldLocation()) < 10 && hasItemsToBurn()) {
-                                burningBrazier.click("feed");
-                                Microbot.log("Feeding brazier");
-                                resetActions = false;
-                                sleep(GAME_TICK_LENGTH * 3);
-                                Rs2Antiban.actionCooldown();
-                            }
-
                         }
+                        break;
+                    case MAKE_POTIONS:
+                        handleMakePotionsState();
+                        break;
+                    case HELP_PYROMANCER:
+                        handleHelpPyromancerState();
                         break;
                 }
 
@@ -293,6 +321,10 @@ public class MWintertodtScript extends Script {
                 long totalTime = endTime - startTime;
                 System.out.println("Total time for loop " + totalTime);
 
+            } catch (AssertionError | LinkageError ex) {
+                Microbot.log("Wintertodt loop recovered from "
+                        + ex.getClass().getSimpleName() + ": " + ex.getMessage());
+                ex.printStackTrace();
             } catch (Exception ex) {
                 Microbot.log(ex.getMessage());
                 ex.printStackTrace();
@@ -325,11 +357,21 @@ public class MWintertodtScript extends Script {
 
     private boolean shouldEat() {
         if (getWarmthLevel() <= config.eatAtWarmthLevel()) {
-            if (config.rejuvenationPotions()) {
-                List<Rs2ItemModel> rejuvenationPotions = Rs2Inventory.getPotions();
-                Rs2Inventory.interact(rejuvenationPotions.get(0), "Drink");
-                sleepGaussian(600, 150);
-                plugin.setFoodConsumed(plugin.getFoodConsumed() + 1);
+            if (usesRejuvenationPotions()) {
+                Rs2ItemModel rejuvenationPotion = getRejuvenationPotion();
+                if (rejuvenationPotion == null) {
+                    return false;
+                }
+                int dosesBefore = getRejuvenationPotionDoses();
+                int warmthBefore = getWarmthLevel();
+                if (!Rs2Inventory.interact(rejuvenationPotion, "Drink")) {
+                    return false;
+                }
+                boolean consumed = sleepUntil(() -> getRejuvenationPotionDoses() < dosesBefore
+                        || getWarmthLevel() > warmthBefore, 2500);
+                if (consumed) {
+                    plugin.setFoodConsumed(plugin.getFoodConsumed() + 1);
+                }
                 resetActions = true;
                 return true;
             }
@@ -341,6 +383,319 @@ public class MWintertodtScript extends Script {
             return true;
         }
         return false;
+    }
+
+    private boolean handleSoloPriorities() {
+        if (!usesRejuvenationPotions()) {
+            return false;
+        }
+
+        if (getRejuvenationPotionCount() > 0 && shouldEat()) {
+            return true;
+        }
+
+        if (state == State.MAKE_POTIONS) {
+            return true;
+        }
+
+        if (getRejuvenationPotionCount() == 0) {
+            setLockState(State.GLOBAL, false);
+            changeState(State.MAKE_POTIONS, true);
+            Microbot.log("Solo mode: rejuvenation potions depleted; making " + getPotionRestockCount());
+            return true;
+        }
+
+        if (state == State.HELP_PYROMANCER) {
+            return true;
+        }
+
+        if (!config.helpPyromancer()) {
+            return false;
+        }
+
+        if (getIncapacitatedPyromancer() != null) {
+            setLockState(State.GLOBAL, false);
+            changeState(State.HELP_PYROMANCER, true);
+            return true;
+        }
+
+        return false;
+    }
+
+    private boolean usesRejuvenationPotions() {
+        return config.rejuvenationPotions() || config.soloMode();
+    }
+
+    private int getPotionRestockCount() {
+        return Math.max(1, Math.min(10, config.potionRestockCount()));
+    }
+
+    private int getRejuvenationPotionCount() {
+        return Rs2Inventory.count(ItemID.REJUVENATION_POTION_4)
+                + Rs2Inventory.count(ItemID.REJUVENATION_POTION_3)
+                + Rs2Inventory.count(ItemID.REJUVENATION_POTION_2)
+                + Rs2Inventory.count(ItemID.REJUVENATION_POTION_1);
+    }
+
+    private int getRejuvenationPotionDoses() {
+        return Rs2Inventory.count(ItemID.REJUVENATION_POTION_4) * 4
+                + Rs2Inventory.count(ItemID.REJUVENATION_POTION_3) * 3
+                + Rs2Inventory.count(ItemID.REJUVENATION_POTION_2) * 2
+                + Rs2Inventory.count(ItemID.REJUVENATION_POTION_1);
+    }
+
+    private Rs2ItemModel getRejuvenationPotion() {
+        Rs2ItemModel potion = Rs2Inventory.get(ItemID.REJUVENATION_POTION_1);
+        if (potion == null) potion = Rs2Inventory.get(ItemID.REJUVENATION_POTION_2);
+        if (potion == null) potion = Rs2Inventory.get(ItemID.REJUVENATION_POTION_3);
+        if (potion == null) potion = Rs2Inventory.get(ItemID.REJUVENATION_POTION_4);
+        return potion;
+    }
+
+    private Rs2NpcModel getIncapacitatedPyromancer() {
+        WorldPoint brazier = config.brazierLocation().getOBJECT_BRAZIER_LOCATION();
+        return Microbot.getRs2NpcCache().query()
+                .withId(NpcID.INCAPACITATED_PYROMANCER)
+                .where(npc -> npc.getWorldLocation() != null
+                        && npc.getWorldLocation().distanceTo(brazier) <= 6)
+                .nearest();
+    }
+
+    private void handleHelpPyromancerState() {
+        Rs2NpcModel pyromancer = getIncapacitatedPyromancer();
+        if (pyromancer == null) {
+            finishSoloPriority(State.HELP_PYROMANCER, "Pyromancer is active again");
+            return;
+        }
+
+        Rs2ItemModel potion = getRejuvenationPotion();
+        if (potion == null) {
+            setLockState(State.HELP_PYROMANCER, false);
+            changeState(State.MAKE_POTIONS, true);
+            return;
+        }
+
+        int dosesBefore = getRejuvenationPotionDoses();
+        if (pyromancer.click("Help")) {
+            Microbot.log("Solo mode: clicked Help on incapacitated pyromancer"
+                    + " (direct NPC interaction; client will approach automatically)");
+            sleepUntil(() -> getIncapacitatedPyromancer() == null
+                    || getRejuvenationPotionDoses() < dosesBefore, 12000);
+        }
+    }
+
+    private void handleMakePotionsState() {
+        int target = getPotionRestockCount();
+        int finished = getRejuvenationPotionCount();
+        int herbs = Rs2Inventory.count(ItemID.BRUMA_HERB);
+        if (finished >= target) {
+            if (herbs > 0) {
+                if (!brumaPickingCancelled && cancelBrumaHerbPickingWithCrate()) {
+                    return;
+                }
+                int herbsBefore = herbs;
+                if (Rs2Inventory.drop(ItemID.BRUMA_HERB)) {
+                    sleepUntil(() -> Rs2Inventory.count(ItemID.BRUMA_HERB) < herbsBefore, 1500);
+                }
+                return;
+            }
+            finishSoloPriority(State.MAKE_POTIONS,
+                    "Solo mode: potion restock complete (" + finished + ")");
+            return;
+        }
+
+        int unfinished = Rs2Inventory.count(ItemID.REJUVENATION_POTION_UNF);
+        int unfinishedNeeded = target - finished;
+
+        if (unfinished > unfinishedNeeded) {
+            int unfinishedBefore = unfinished;
+            if (Rs2Inventory.drop(ItemID.REJUVENATION_POTION_UNF)) {
+                Microbot.log("Solo mode: discarding surplus unfinished potion ("
+                        + (unfinished - 1) + "/" + unfinishedNeeded + ")");
+                sleepUntil(() -> Rs2Inventory.count(ItemID.REJUVENATION_POTION_UNF)
+                        < unfinishedBefore, 1500);
+            }
+            return;
+        }
+
+        if (unfinished > herbs) {
+            int herbsNeeded = unfinished - herbs;
+            if (!ensurePotionSpace(herbsNeeded)) {
+                return;
+            }
+
+            WorldPoint rootsLocation = getSproutingRootsLocation();
+            if (Rs2Player.getWorldLocation().distanceTo(rootsLocation) > 5) {
+                Rs2Walker.walkTo(rootsLocation, 2);
+                return;
+            }
+
+            Rs2TileObjectModel roots = Microbot.getRs2TileObjectCache().query()
+                    .withId(ObjectID.SPROUTING_ROOTS)
+                    .where(o -> o.getWorldLocation().distanceTo(rootsLocation) <= 2)
+                    .nearest();
+            if (roots != null) {
+                if (roots.click("Pick")) {
+                    brumaPickingCancelled = false;
+                    Microbot.log("Solo mode: picking bruma herbs until " + unfinished + "/" + unfinished);
+                    sleepUntil(() -> Rs2Inventory.count(ItemID.BRUMA_HERB) >= unfinished, 12000);
+                    if (Rs2Inventory.count(ItemID.BRUMA_HERB) >= unfinished) {
+                        cancelBrumaHerbPickingWithCrate();
+                    }
+                }
+            }
+            return;
+        }
+
+        if (unfinished > 0) {
+            if (!brumaPickingCancelled && cancelBrumaHerbPickingWithCrate()) {
+                return;
+            }
+
+            if (herbs > unfinished) {
+                int herbsBefore = herbs;
+                if (Rs2Inventory.drop(ItemID.BRUMA_HERB)) {
+                    Microbot.log("Solo mode: discarding excess bruma herb ("
+                            + (herbs - 1) + "/" + unfinished + ")");
+                    sleepUntil(() -> Rs2Inventory.count(ItemID.BRUMA_HERB) < herbsBefore, 1500);
+                }
+                return;
+            }
+
+            int unfinishedBefore = unfinished;
+            if (Rs2Inventory.combineClosest(ItemID.REJUVENATION_POTION_UNF, ItemID.BRUMA_HERB)) {
+                Microbot.log("Solo mode: mixing rejuvenation potions");
+                sleepUntil(() -> Rs2Inventory.count(ItemID.REJUVENATION_POTION_UNF) < unfinishedBefore, 4000);
+            }
+            return;
+        }
+
+        int missing = target - finished;
+        int batch = missing >= 10 ? 10 : missing >= 5 ? 5 : 1;
+        int futureUnfinished = unfinished + batch;
+        int herbSlotsNeeded = Math.max(0, futureUnfinished - herbs);
+        if (!ensurePotionSpace(batch + herbSlotsNeeded)) {
+            return;
+        }
+
+        WorldPoint crateLocation = getPotionCrateLocation();
+        if (Rs2Player.getWorldLocation().distanceTo(crateLocation) > 5) {
+            Rs2Walker.walkTo(crateLocation, 2);
+            return;
+        }
+
+        Rs2TileObjectModel crate = Microbot.getRs2TileObjectCache().query()
+                .withId(POTION_CRATE_OBJECT_ID)
+                .where(o -> o.getWorldLocation().distanceTo(crateLocation) <= 2)
+                .nearest();
+        if (crate == null) {
+            return;
+        }
+
+        String action = batch == 10 ? "Take-10 concoctions"
+                : batch == 5 ? "Take-5 concoctions" : "Take-concoction";
+        int unfinishedBefore = unfinished;
+        if (crate.click(action)) {
+            brumaPickingCancelled = false;
+            Microbot.log("Solo mode: taking " + batch + " unfinished concoction" + (batch == 1 ? "" : "s"));
+            sleepUntil(() -> Rs2Inventory.count(ItemID.REJUVENATION_POTION_UNF) > unfinishedBefore, 3000);
+        }
+    }
+
+    /**
+     * Near-Reality's sprouting roots keep harvesting until another server-side
+     * interaction replaces them. Movement clicks are unreliable in this fork,
+     * while the nearby concoction crate's object interaction is mapped and known
+     * to work. Any extra unfinished potion obtained here is trimmed above.
+     */
+    private boolean cancelBrumaHerbPickingWithCrate() {
+        WorldPoint crateLocation = getPotionCrateLocation();
+        Rs2TileObjectModel crate = Microbot.getRs2TileObjectCache().query()
+                .withId(POTION_CRATE_OBJECT_ID)
+                .where(o -> o.getWorldLocation().distanceTo(crateLocation) <= 2)
+                .nearest();
+        if (crate == null) {
+            Microbot.log("Solo mode: cannot stop bruma picking; concoction crate not found");
+            return false;
+        }
+
+        int unfinishedBefore = Rs2Inventory.count(ItemID.REJUVENATION_POTION_UNF);
+        if (!crate.click("Take-concoction")) {
+            return false;
+        }
+
+        brumaPickingCancelled = true;
+        Microbot.log("Solo mode: stopping bruma herb picking with concoction crate");
+        sleepUntil(() -> Rs2Inventory.count(ItemID.REJUVENATION_POTION_UNF) > unfinishedBefore
+                || Rs2Player.getWorldLocation().distanceTo(getSproutingRootsLocation()) > 2, 3000);
+        sleep(GAME_TICK_LENGTH);
+        return true;
+    }
+
+    void pauseForManualWalkDiagnostic() {
+        manualWalkDiagnosticPauseUntil = System.currentTimeMillis() + 6000L;
+    }
+
+    private boolean ensurePotionSpace(int requiredSlots) {
+        if (Rs2Inventory.getEmptySlots() >= requiredSlots) {
+            return true;
+        }
+
+        int emptySlotsBefore = Rs2Inventory.getEmptySlots();
+        int disposableItem = Rs2Inventory.hasItem(ItemID.BRUMA_ROOT)
+                ? ItemID.BRUMA_ROOT : ItemID.BRUMA_KINDLING;
+        if (!Rs2Inventory.hasItem(disposableItem)) {
+            Microbot.log("Solo mode: need " + requiredSlots
+                    + " free inventory slots to make potions");
+            return false;
+        }
+
+        if (Rs2Inventory.drop(disposableItem)) {
+            sleepUntil(() -> Rs2Inventory.getEmptySlots() > emptySlotsBefore, 1500);
+        }
+        return false;
+    }
+
+    private WorldPoint getPotionCrateLocation() {
+        return isUsingWestBrazier() ? WEST_CRATE_LOCATION : EAST_CRATE_LOCATION;
+    }
+
+    private WorldPoint getSproutingRootsLocation() {
+        return isUsingWestBrazier() ? WEST_SPROUTING_ROOTS : EAST_SPROUTING_ROOTS;
+    }
+
+    private boolean isUsingWestBrazier() {
+        return config.brazierLocation().getOBJECT_BRAZIER_LOCATION().getX() < 1630;
+    }
+
+    private void finishSoloPriority(State completedState, String message) {
+        setLockState(completedState, false);
+        changeState(State.WAITING);
+        Microbot.status = message;
+        resetActions = true;
+        Microbot.log(message);
+    }
+
+    /**
+     * Reconcile the potion state on the client game-tick thread. Potion mixing
+     * continues server-side after the initial item-on-item action, so the
+     * scheduled script can miss the final inventory transition if its loop is
+     * interrupted while the batch is processing.
+     */
+    void reconcileCompletedPotionRestock() {
+        if (state != State.MAKE_POTIONS || config == null) {
+            return;
+        }
+
+        int finished = getRejuvenationPotionCount();
+        if (finished < getPotionRestockCount()
+                || Rs2Inventory.count(ItemID.REJUVENATION_POTION_UNF) > 0
+                || Rs2Inventory.count(ItemID.BRUMA_HERB) > 0) {
+            return;
+        }
+
+        finishSoloPriority(State.MAKE_POTIONS,
+                "Solo mode: potion restock complete (" + finished + ")");
     }
 
     private boolean shouldBank(boolean needBanking) {
@@ -438,38 +793,9 @@ public class MWintertodtScript extends Script {
     }
 
     private boolean handleBankLogic(MWintertodtConfig config) {
-        if (config.rejuvenationPotions()) {
-            // Logic to pick up potions inside the minigame from a crate
-            if (Rs2Inventory.hasItemAmount("Rejuvenation potion ", config.foodAmount())) {
-                state = State.ENTER_ROOM;
-                return true;
-            } else {
-                // Logic to interact with the crate to get the potions
-                if (Rs2Player.getWorldLocation().distanceTo(crateLocation) > 5) {
-                    Rs2Walker.walkTo(crateLocation, 3);
-                    Rs2Player.waitForWalking(1000);
-                }
-                Rs2TileObjectModel crate = Microbot.getRs2TileObjectCache().query()
-                        .where(o -> o.getWorldLocation().equals(crateLocation)).nearest();
-                if (crate != null) {
-                    final Rs2TileObjectModel crateRef = crate;
-                    sleepUntil(() -> Rs2Inventory.count(ItemID.REJUVENATION_POTION_UNF) >= config.foodAmount(), () -> {
-                        if (crateRef.click("Take-concoction"))
-                            Rs2Inventory.waitForInventoryChanges(3000);
-                    }, 10000, 300);
-                }
-                Rs2TileObjectModel roots = Microbot.getRs2TileObjectCache().query()
-                        .where(o -> o.getWorldLocation().equals(sproutingRoots)).nearest();
-                if (roots != null) {
-                    roots.click("Pick");
-                    Rs2Inventory.waitForInventoryChanges(5000);
-                    sleepUntil(() -> Rs2Inventory.count(ItemID.REJUVENATION_POTION_UNF) <= Rs2Inventory.count(ItemID.BRUMA_HERB), 10000);
-                    Rs2Inventory.combineClosest(ItemID.REJUVENATION_POTION_UNF, ItemID.BRUMA_HERB);
-                    Rs2Inventory.waitForInventoryChanges(3000);
-                    sleepUntil(() -> !Rs2Inventory.hasItem(ItemID.REJUVENATION_POTION_UNF), 8000);
-                    return true;
-                }
-            }
+        if (usesRejuvenationPotions()) {
+            setLockState(State.BANKING, false);
+            changeState(State.MAKE_POTIONS, true);
             return true;
         }
         if (!Rs2Player.isFullHealth() && Rs2Inventory.hasItem(config.food().getName(), false)) {

@@ -61,7 +61,7 @@ public class HotColdClueTask extends ClueTask {
 
         log.info("Navigating to general area for Hot Cold clue: {}", startingLocation);
         backgroundExecutor.submit(() -> {
-            boolean startedWalking = Rs2Walker.walkTo(startingLocation, 5);
+            boolean startedWalking = travelTo(startingLocation, 5);
             if (!startedWalking) {
                 log.error("Failed to initiate walking to starting location: {}", startingLocation);
                 completeTask(false);

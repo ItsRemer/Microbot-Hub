@@ -4,16 +4,20 @@ import net.runelite.api.DynamicObject;
 import net.runelite.api.GameObject;
 import net.runelite.api.gameval.ItemID;
 import net.runelite.api.gameval.ObjectID;
+import net.runelite.api.gameval.VarbitID;
 
 import net.runelite.api.coords.WorldPoint;
+import net.runelite.api.widgets.Widget;
 import net.runelite.client.plugins.microbot.Microbot;
 import net.runelite.client.plugins.microbot.Script;
 import net.runelite.client.plugins.microbot.mixology.enums.AlchemyObject;
 import net.runelite.client.plugins.microbot.mixology.enums.MixologyState;
 import net.runelite.client.plugins.microbot.mixology.enums.PotionComponent;
 import net.runelite.client.plugins.microbot.mixology.enums.PotionModifier;
+import net.runelite.client.plugins.microbot.mixology.enums.PotionType;
 import net.runelite.client.plugins.microbot.util.antiban.Rs2AntibanSettings;
 import net.runelite.client.plugins.microbot.util.bank.Rs2Bank;
+import net.runelite.client.plugins.microbot.util.dialogues.Rs2Dialogue;
 import net.runelite.client.plugins.microbot.util.inventory.Rs2Inventory;
 import net.runelite.client.plugins.microbot.util.math.Rs2Random;
 import net.runelite.client.plugins.microbot.util.player.Rs2Player;
@@ -31,15 +35,21 @@ import static net.runelite.client.plugins.microbot.mixology.enums.AlchemyObject.
 
 public class MixologyScript extends Script {
     private static final Integer DIGWEED = ItemID.MM_LAB_SPECIAL_HERB;
+    private static final int MOX_PASTE_WIDGET_INDEX = 8;
+    private static final int AGA_PASTE_WIDGET_INDEX = 11;
+    private static final int LYE_PASTE_WIDGET_INDEX = 14;
+    private static final int PASTE_PER_COMPONENT = 10;
 
     public java.util.List<PotionOrder> potionOrders = Collections.emptyList();
 
     public static MixologyState mixologyState = MixologyState.IDLE;
     public static int lyePasteAmount, agaPasteAmount, moxPasteAmount = 0;
+    private int storedLyePasteAmount, storedAgaPasteAmount, storedMoxPasteAmount = 0;
     public static int startLyePoints, startAgaPoints, startMoxPoints = 0;
     public static int currentLyePoints, currentAgaPoints, currentMoxPoints = 0;
     public int agitatorQuickActionTicks = 0;
     public int alembicQuickActionTicks = 0;
+    private int vesselTakeRetries = 0;
     public AlchemyObject digweed;
     public int leverRetries = 0;
     public List<PotionModifier> customOrder = Arrays.asList(
@@ -59,9 +69,20 @@ public class MixologyScript extends Script {
     }
     public boolean run(MixologyConfig config) {
         Microbot.enableAutoRunOn = false;
+        mixologyState = MixologyState.IDLE;
+        moxPasteAmount = 0;
+        agaPasteAmount = 0;
+        lyePasteAmount = 0;
+        storedMoxPasteAmount = 0;
+        storedAgaPasteAmount = 0;
+        storedLyePasteAmount = 0;
+        startMoxPoints = 0;
+        startAgaPoints = 0;
+        startLyePoints = 0;
         currentMoxPoints = 0;
         currentAgaPoints = 0;
         currentLyePoints = 0;
+        vesselTakeRetries = 0;
         leverRetries = 0;
         if (!Rs2AntibanSettings.naturalMouse) {
             Microbot.log("Hey! Did you know this script works really well with natural mouse? Feel free to enable it in the antiban settings.");
@@ -79,7 +100,8 @@ public class MixologyScript extends Script {
                 }
 
 
-                boolean isInMinigame = Rs2Widget.getWidget(882, 2) != null;
+                Widget mixologyWidget = Rs2Widget.getWidget(882, 2);
+                boolean isInMinigame = mixologyWidget != null;
 
 
                 if (!isInMinigame && mixologyState != MixologyState.REFINER) {
@@ -117,23 +139,37 @@ public class MixologyScript extends Script {
                         }
                     }
 
-                    moxPasteAmount = Integer.parseInt(Rs2Widget.getWidget(882, 2).getDynamicChildren()[8].getText()) + Rs2Inventory.itemQuantity(ItemID.MM_MOX_PASTE);
-                    agaPasteAmount = Integer.parseInt(Rs2Widget.getWidget(882, 2).getDynamicChildren()[11].getText()) + Rs2Inventory.itemQuantity(ItemID.MM_AGA_PASTE);
-                    lyePasteAmount = Integer.parseInt(Rs2Widget.getWidget(882, 2).getDynamicChildren()[14].getText()) + Rs2Inventory.itemQuantity(ItemID.MM_LYE_PASTE);
+                    updatePasteAmounts(mixologyWidget);
 
-                    if (mixologyState != MixologyState.REFINER && (moxPasteAmount < 100 || agaPasteAmount < 100 || lyePasteAmount < 100)) {
-                        mixologyState = MixologyState.REFINER;
-                    } else if (Rs2Inventory.hasItem(ItemID.MM_MOX_PASTE) || Rs2Inventory.hasItem(ItemID.MM_LYE_PASTE) || Rs2Inventory.hasItem(ItemID.MM_AGA_PASTE)) {
-                        if (Integer.parseInt(Rs2Widget.getWidget(882, 2).getDynamicChildren()[8].getText()) >= 3000 && Rs2Inventory.hasItem(ItemID.MM_MOX_PASTE)) {
-                            mixologyState = MixologyState.BANK;
-                        } else if (Integer.parseInt(Rs2Widget.getWidget(882, 2).getDynamicChildren()[11].getText()) >= 3000 && Rs2Inventory.hasItem(ItemID.MM_AGA_PASTE)) {
-                            mixologyState = MixologyState.BANK;
+                    if (potionOrders.isEmpty()) {
+                        return;
+                    }
 
-                        } else if (Integer.parseInt(Rs2Widget.getWidget(882, 2).getDynamicChildren()[14].getText()) >= 3000 && Rs2Inventory.hasItem(ItemID.MM_LYE_PASTE)) {
+                    boolean hasInventoryPaste = Rs2Inventory.hasItem(ItemID.MM_MOX_PASTE)
+                            || Rs2Inventory.hasItem(ItemID.MM_LYE_PASTE)
+                            || Rs2Inventory.hasItem(ItemID.MM_AGA_PASTE);
+
+                    if (hasInventoryPaste) {
+                        if (storedMoxPasteAmount >= 3000 && Rs2Inventory.hasItem(ItemID.MM_MOX_PASTE)) {
+                            mixologyState = MixologyState.BANK;
+                        } else if (storedAgaPasteAmount >= 3000 && Rs2Inventory.hasItem(ItemID.MM_AGA_PASTE)) {
+                            mixologyState = MixologyState.BANK;
+                        } else if (storedLyePasteAmount >= 3000 && Rs2Inventory.hasItem(ItemID.MM_LYE_PASTE)) {
                             mixologyState = MixologyState.BANK;
                         } else {
                             mixologyState = MixologyState.DEPOSIT_HOPPER;
                         }
+                    } else if (shouldCheckPasteBeforeMixing()) {
+                        MixologyState nextState = canContinueMinigame()
+                                ? MixologyState.MIX_POTION_STAGE_1
+                                : MixologyState.REFINER;
+                        if (nextState == MixologyState.REFINER && mixologyState != MixologyState.REFINER) {
+                            Microbot.log("No current Mixology order can be made from hopper paste "
+                                    + "(Mox: " + storedMoxPasteAmount
+                                    + ", Aga: " + storedAgaPasteAmount
+                                    + ", Lye: " + storedLyePasteAmount + ").");
+                        }
+                        mixologyState = nextState;
                     }
                 }
 
@@ -212,55 +248,104 @@ public class MixologyScript extends Script {
                         }
                         break;
                     case MIX_POTION_STAGE_1:
-
-                        Map<Integer, Integer> itemsToCheck = new HashMap<>();
-                        PotionOrder potionToMake = null;
-
-                        for (PotionOrder _potionOrder : potionOrders) {
-                            int key = _potionOrder.potionType().itemId();
-                            int value = itemsToCheck.getOrDefault(key, 0);
-                            itemsToCheck.put(key, value + 1);
+                        PotionType vesselPotion = getReadyVesselPotion();
+                        if (vesselPotion != null) {
+                            mixologyState = MixologyState.TAKE_FROM_MIXIN_VESSEL;
+                            return;
                         }
 
-                        for (int itemId : itemsToCheck.keySet()) {
-                            PotionOrder _potionOrder = potionOrders
-                                    .stream()
-                                    .filter(x -> x.potionType().itemId() == itemId)
-                                    .findFirst()
-                                    .orElse(null);
-
-                            if (_potionOrder == null) continue;
-
-                            int itemAmount = itemsToCheck.getOrDefault(itemId, 1);
-
-                            if (!Rs2Inventory.hasItemAmount(itemId, itemAmount)) {
-                                potionToMake = _potionOrder;
-                            }
-                        }
+                        PotionOrder potionToMake = findPotionToMake();
 
                         if (potionToMake == null) {
+                            if (hasMissingUnfinishedPotions()) {
+                                mixologyState = MixologyState.REFINER;
+                                return;
+                            }
                             mixologyState = MixologyState.MIX_POTION_STAGE_2;
                             return;
                         }
 
                         if (canCreatePotion(potionToMake)) {
-                            mixologyState = MixologyState.TAKE_FROM_MIXIN_VESSEL;
                             leverRetries = 0;
+                            sleepUntil(() -> getReadyVesselPotion() != null, 3000);
                         } else {
                             createPotion(potionToMake, config);
                         }
                         break;
                     case TAKE_FROM_MIXIN_VESSEL:
+                        if (Rs2Widget.hasWidget("enough inventory space")) {
+                            Rs2Dialogue.clickContinue();
+                            vesselTakeRetries++;
+                            if (vesselTakeRetries >= 3) {
+                                Microbot.log("Mixology could not take the vessel potion after three attempts. Stopping to prevent repeated clicks.");
+                                shutdown();
+                            }
+                            return;
+                        }
 
-    Microbot.getRs2TileObjectCache().query()
-        .withId(MIXING_VESSEL.objectId())
-        .interact();
+                        PotionType readyPotion = getReadyVesselPotion();
+                        if (readyPotion == null) {
+                            vesselTakeRetries = 0;
+                            mixologyState = MixologyState.MIX_POTION_STAGE_1;
+                            return;
+                        }
 
-    Rs2Inventory.waitForInventoryChanges(2000);
+                        if (Rs2Inventory.isFull()) {
+                            if (hasInventoryPotion(false)) {
+                                mixologyState = MixologyState.MIX_POTION_STAGE_2;
+                            } else if (hasInventoryPotion(true)) {
+                                mixologyState = MixologyState.CONVEYER_BELT;
+                            } else {
+                                Microbot.log("Mixology needs one free inventory slot to take " + readyPotion.name() + ".");
+                                shutdown();
+                            }
+                            return;
+                        }
 
-    mixologyState = MixologyState.MIX_POTION_STAGE_1;
+                        int potionItemId = readyPotion.itemId();
+                        int potionAmountBefore = Rs2Inventory.itemQuantity(potionItemId);
+                        boolean interactedWithVessel = Microbot.getRs2TileObjectCache().query()
+                                .withId(MIXING_VESSEL.objectId())
+                                .interact("Take-from");
+                        if (!interactedWithVessel) {
+                            return;
+                        }
 
-    break;
+                        sleepUntil(() -> Rs2Inventory.itemQuantity(potionItemId) > potionAmountBefore
+                                || getReadyVesselPotion() == null
+                                || Rs2Widget.hasWidget("enough inventory space"), 5000);
+
+                        if (Rs2Widget.hasWidget("enough inventory space")) {
+                            Rs2Dialogue.clickContinue();
+                            vesselTakeRetries++;
+                            if (vesselTakeRetries >= 3) {
+                                Microbot.log("Mixology could not take " + readyPotion.name()
+                                        + " after three attempts. Stopping to prevent repeated clicks.");
+                                shutdown();
+                            }
+                            return;
+                        }
+
+                        if (Rs2Inventory.itemQuantity(potionItemId) > potionAmountBefore) {
+                            vesselTakeRetries = 0;
+                            mixologyState = MixologyState.MIX_POTION_STAGE_1;
+                            return;
+                        }
+
+                        if (getReadyVesselPotion() == null) {
+                            sleepUntil(() -> Rs2Inventory.itemQuantity(potionItemId) > potionAmountBefore, 2000);
+                            vesselTakeRetries = 0;
+                            mixologyState = MixologyState.MIX_POTION_STAGE_1;
+                            return;
+                        }
+
+                        vesselTakeRetries++;
+                        if (vesselTakeRetries >= 3) {
+                            Microbot.log("Mixology vessel did not confirm receipt of " + readyPotion.name()
+                                    + ". Stopping to prevent repeated clicks.");
+                            shutdown();
+                        }
+                        break;
                     case MIX_POTION_STAGE_2:
 
                         // Sort using a custom comparator
@@ -329,7 +414,126 @@ public class MixologyScript extends Script {
         return true;
     }
 
+    private void updatePasteAmounts(Widget mixologyWidget) {
+        storedMoxPasteAmount = getStoredPasteAmount(mixologyWidget, MOX_PASTE_WIDGET_INDEX);
+        storedAgaPasteAmount = getStoredPasteAmount(mixologyWidget, AGA_PASTE_WIDGET_INDEX);
+        storedLyePasteAmount = getStoredPasteAmount(mixologyWidget, LYE_PASTE_WIDGET_INDEX);
+        moxPasteAmount = storedMoxPasteAmount + Rs2Inventory.itemQuantity(ItemID.MM_MOX_PASTE);
+        agaPasteAmount = storedAgaPasteAmount + Rs2Inventory.itemQuantity(ItemID.MM_AGA_PASTE);
+        lyePasteAmount = storedLyePasteAmount + Rs2Inventory.itemQuantity(ItemID.MM_LYE_PASTE);
+    }
+
+    private int getStoredPasteAmount(Widget mixologyWidget, int childIndex) {
+        Widget[] children = mixologyWidget.getDynamicChildren();
+        if (children == null || childIndex >= children.length || children[childIndex] == null) {
+            return 0;
+        }
+
+        String amountText = children[childIndex].getText();
+        if (amountText == null) {
+            return 0;
+        }
+
+        String digits = amountText.replaceAll("[^0-9]", "");
+        if (digits.isEmpty()) {
+            return 0;
+        }
+
+        try {
+            return Integer.parseInt(digits);
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private boolean shouldCheckPasteBeforeMixing() {
+        return mixologyState == MixologyState.IDLE
+                || mixologyState == MixologyState.REFINER
+                || mixologyState == MixologyState.BANK
+                || mixologyState == MixologyState.DEPOSIT_HOPPER
+                || mixologyState == MixologyState.MIX_POTION_STAGE_1;
+    }
+
+    private boolean canContinueMinigame() {
+        return getReadyVesselPotion() != null
+                || !hasMissingUnfinishedPotions()
+                || findPotionToMake() != null;
+    }
+
+    private boolean hasMissingUnfinishedPotions() {
+        Map<Integer, Integer> requiredPotions = new HashMap<>();
+        for (PotionOrder order : potionOrders) {
+            if (!order.fulfilled()) {
+                requiredPotions.merge(order.potionType().itemId(), 1, Integer::sum);
+            }
+        }
+
+        for (Map.Entry<Integer, Integer> entry : requiredPotions.entrySet()) {
+            if (Rs2Inventory.itemQuantity(entry.getKey()) < entry.getValue()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private PotionOrder findPotionToMake() {
+        Map<Integer, Integer> assignedInventoryPotions = new HashMap<>();
+        for (PotionOrder order : potionOrders) {
+            if (order.fulfilled()) {
+                continue;
+            }
+
+            int itemId = order.potionType().itemId();
+            int assignedAmount = assignedInventoryPotions.merge(itemId, 1, Integer::sum);
+            if (Rs2Inventory.itemQuantity(itemId) >= assignedAmount) {
+                continue;
+            }
+
+            if (hasEnoughPasteForPotion(order)) {
+                return order;
+            }
+        }
+        return null;
+    }
+
+    private boolean hasEnoughPasteForPotion(PotionOrder order) {
+        int requiredMox = 0;
+        int requiredAga = 0;
+        int requiredLye = 0;
+        for (PotionComponent component : order.potionType().components()) {
+            switch (component) {
+                case MOX:
+                    requiredMox += PASTE_PER_COMPONENT;
+                    break;
+                case AGA:
+                    requiredAga += PASTE_PER_COMPONENT;
+                    break;
+                case LYE:
+                    requiredLye += PASTE_PER_COMPONENT;
+                    break;
+            }
+        }
+
+        return moxPasteAmount >= requiredMox
+                && agaPasteAmount >= requiredAga
+                && lyePasteAmount >= requiredLye;
+    }
+
+    private PotionType getReadyVesselPotion() {
+        return PotionType.fromIdx(Microbot.getVarbitValue(VarbitID.MM_LAB_VESSEL_READY) - 1);
+    }
+
+    private boolean hasInventoryPotion(boolean fulfilled) {
+        return potionOrders.stream().anyMatch(order -> Rs2Inventory.hasItem(fulfilled
+                ? order.potionType().getFulfilledItemId()
+                : order.potionType().itemId()));
+    }
+
     private boolean hasAllFulFilledItems() {
+        if (potionOrders.isEmpty()) {
+            return false;
+        }
+
         Map<Integer, Integer> itemsToCheck = new HashMap<>();
         boolean hasAllFulFilledItems = true;
 

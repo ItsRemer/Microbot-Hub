@@ -1,6 +1,9 @@
 package net.runelite.client.plugins.microbot.slayer.combat;
 
 import lombok.extern.slf4j.Slf4j;
+import net.runelite.api.Actor;
+import net.runelite.api.NPC;
+import net.runelite.api.Projectile;
 import net.runelite.api.events.NpcDespawned;
 import net.runelite.client.plugins.microbot.Microbot;
 import net.runelite.client.plugins.microbot.api.npc.models.Rs2NpcModel;
@@ -27,6 +30,7 @@ public class SlayerFlickerScript {
 
     // Default attack speed (4 ticks = 2.4 seconds) used when NPC stats are unavailable
     private static final int DEFAULT_ATTACK_SPEED = 4;
+    private static final int PRE_ARM_TIMEOUT_TICKS = 16;
 
     public static final AtomicReference<List<SlayerMonster>> currentMonstersAttackingUsRef = new AtomicReference<>(new ArrayList<>());
     private final AtomicReference<List<Rs2NpcModel>> npcsRef = new AtomicReference<>(new ArrayList<>());
@@ -34,6 +38,9 @@ public class SlayerFlickerScript {
     private SlayerConfig config;
     private SlayerPrayer activePrayer = null;
     private int tickToFlick = 0;
+    private int preArmedNpcIndex = -1;
+    private int preArmExpiresAtTick = -1;
+    private Rs2PrayerEnum preArmedPrayer = null;
     private boolean isRunning = false;
 
     public void start(SlayerConfig config) {
@@ -66,6 +73,27 @@ public class SlayerFlickerScript {
         this.activePrayer = null;
     }
 
+    public void resetCombatTracking() {
+        currentMonstersAttackingUsRef.set(new ArrayList<>());
+        npcsRef.set(new ArrayList<>());
+        activePrayer = null;
+        tickToFlick = 0;
+        preArmedNpcIndex = -1;
+        preArmExpiresAtTick = -1;
+        preArmedPrayer = null;
+    }
+
+    /**
+     * Stops all protection-prayer activity before looting, banking, or
+     * teleporting. Unlike resetCombatTracking(), this also turns off an
+     * overhead that was activated by fallback NPC-style detection when no
+     * task profile exists.
+     */
+    public void suspendForNonCombat() {
+        resetCombatTracking();
+        disableProtectionPrayers();
+    }
+
     public boolean isRunning() {
         return isRunning;
     }
@@ -81,21 +109,9 @@ public class SlayerFlickerScript {
         PrayerFlickStyle style = config.prayerFlickStyle();
         if (style != PrayerFlickStyle.LAZY_FLICK &&
             style != PrayerFlickStyle.PERFECT_LAZY_FLICK &&
-            style != PrayerFlickStyle.MIXED_LAZY_FLICK) {
+            style != PrayerFlickStyle.MIXED_LAZY_FLICK &&
+            style != PrayerFlickStyle.PERFECT_FLICK) {
             return;
-        }
-
-        // Determine flick timing based on style
-        switch (style) {
-            case LAZY_FLICK:
-                tickToFlick = 1;
-                break;
-            case PERFECT_LAZY_FLICK:
-                tickToFlick = 0;
-                break;
-            case MIXED_LAZY_FLICK:
-                tickToFlick = Rs2Random.betweenInclusive(0, 1);
-                break;
         }
 
         // Update NPC snapshot
@@ -112,27 +128,279 @@ public class SlayerFlickerScript {
             return updated;
         });
 
-        // Process monsters: decrement timers, flick prayer on exact tick, reset attacks
-        for (SlayerMonster monster : currentMonstersAttackingUsRef.get()) {
-            monster.lastAttack--;
-            if (monster.lastAttack == tickToFlick && !monster.npc.isDead()) {
-                Rs2PrayerEnum prayer = getPrayerToActivate(monster);
-                if (prayer != null && !Rs2Prayer.isPrayerActive(prayer)) {
-                    log.debug("Flicking {} on (monster: {}, tick: {})", prayer, monster.npc.getName(), monster.lastAttack);
-                    Rs2Prayer.toggle(prayer, true);
-                }
-            }
-            resetLastAttack(false);
+        // GameTick is delivered after the client has processed the current
+        // server tick. A prayer click sent from this callback therefore
+        // protects the following server tick, so submit it one countdown
+        // step before the conceptual hit window.
+        switch (style) {
+            case LAZY_FLICK:
+                tickToFlick = 2;
+                break;
+            case PERFECT_LAZY_FLICK:
+                tickToFlick = 1;
+                break;
+            case MIXED_LAZY_FLICK:
+                tickToFlick = Rs2Random.betweenInclusive(1, 2);
+                break;
+            default:
+                break;
         }
 
-        // Disable prayers if no monsters attacking and not interacting
-        if (currentMonstersAttackingUsRef.get().isEmpty() &&
-                !Rs2Player.isInteracting() &&
-                (Rs2Prayer.isPrayerActive(Rs2PrayerEnum.PROTECT_MELEE) ||
-                        Rs2Prayer.isPrayerActive(Rs2PrayerEnum.PROTECT_MAGIC) ||
-                        Rs2Prayer.isPrayerActive(Rs2PrayerEnum.PROTECT_RANGE) ||
-                        Rs2Prayer.isQuickPrayerEnabled())) {
+        // Refresh tracked attackers even when the list starts empty. Previously
+        // this was called from inside the loop below, so the first attacker was
+        // not registered until a hitsplat forced a reset.
+        resetLastAttack(false);
+
+        if (style == PrayerFlickStyle.PERFECT_FLICK) {
+            handlePerfectFlick();
+            return;
+        }
+
+        handleLazyFlickThreatWindow();
+    }
+
+    /**
+     * Combines every attacker's independent attack timer into one protection
+     * decision for this tick. This is important in multi-combat: a hitsplat
+     * from one NPC must not switch prayer off while another NPC is due to
+     * attack.
+     */
+    private void handleLazyFlickThreatWindow() {
+        List<SlayerMonster> dueAttackers = new ArrayList<>();
+        int currentTick = Microbot.getClient().getTickCount();
+
+        for (SlayerMonster monster :
+                currentMonstersAttackingUsRef.get()) {
+            if (monster.npc.isDead()) {
+                continue;
+            }
+
+            // The attack has already been processed with the prayer state
+            // that was active at the start of this tick. Begin a fresh,
+            // full-speed countdown after the observed attack.
+            if (monster.consumeAttackObservation(currentTick)) {
+                if (monster.lastAttack <= tickToFlick) {
+                    dueAttackers.add(monster);
+                }
+                continue;
+            }
+
+            // Engagement time is not attack time: melee NPCs may spend
+            // several ticks walking into range. Stay protected until a real
+            // melee hitsplat or ranged/magic projectile launch synchronizes
+            // the cycle.
+            if (!monster.isAttackCycleSynchronized()) {
+                dueAttackers.add(monster);
+                continue;
+            }
+
+            monster.lastAttack--;
+
+            // Do not assume a delayed NPC attacked merely because its nominal
+            // timer reached zero. Prayer remains active until the real attack
+            // is observed, covering movement, pathing, and server delay.
+            if (monster.lastAttack <= tickToFlick) {
+                dueAttackers.add(monster);
+            }
+        }
+
+        Rs2PrayerEnum prayer =
+                selectProtectionPrayer(dueAttackers);
+        if (prayer != null) {
+            if (!Rs2Prayer.isPrayerActive(prayer)) {
+                Rs2Prayer.toggle(prayer, true);
+                log.debug("Lazy-flicking {} for {} due attacker(s)",
+                        prayer, dueAttackers.size());
+            }
+        } else if (!hasPendingPreArm()) {
+            disableProtectionPrayers();
+        }
+    }
+
+    /**
+     * Selects one overhead for the current tick. A configured task prayer
+     * wins; otherwise the most common due attack style wins. If styles are
+     * tied, retaining the already-active overhead avoids a needless swap.
+     */
+    private Rs2PrayerEnum selectProtectionPrayer(
+            List<SlayerMonster> dueAttackers) {
+        if (dueAttackers.isEmpty()) {
+            return null;
+        }
+
+        if (activePrayer != null
+                && activePrayer != SlayerPrayer.NONE) {
+            return activePrayer.getPrayer();
+        }
+
+        int melee = 0;
+        int magic = 0;
+        int ranged = 0;
+        for (SlayerMonster monster : dueAttackers) {
+            Rs2PrayerEnum prayer = getPrayerToActivate(monster);
+            if (prayer == Rs2PrayerEnum.PROTECT_MAGIC) {
+                magic++;
+            } else if (prayer == Rs2PrayerEnum.PROTECT_RANGE) {
+                ranged++;
+            } else if (prayer == Rs2PrayerEnum.PROTECT_MELEE) {
+                melee++;
+            }
+        }
+
+        int maximum = Math.max(melee, Math.max(magic, ranged));
+        if (maximum <= 0) {
+            return null;
+        }
+        if (melee == maximum
+                && Rs2Prayer.isPrayerActive(
+                    Rs2PrayerEnum.PROTECT_MELEE)) {
+            return Rs2PrayerEnum.PROTECT_MELEE;
+        }
+        if (magic == maximum
+                && Rs2Prayer.isPrayerActive(
+                    Rs2PrayerEnum.PROTECT_MAGIC)) {
+            return Rs2PrayerEnum.PROTECT_MAGIC;
+        }
+        if (ranged == maximum
+                && Rs2Prayer.isPrayerActive(
+                    Rs2PrayerEnum.PROTECT_RANGE)) {
+            return Rs2PrayerEnum.PROTECT_RANGE;
+        }
+        if (magic == maximum) {
+            return Rs2PrayerEnum.PROTECT_MAGIC;
+        }
+        if (ranged == maximum) {
+            return Rs2PrayerEnum.PROTECT_RANGE;
+        }
+        return Rs2PrayerEnum.PROTECT_MELEE;
+    }
+
+    /**
+     * Performs a classic 1-tick flick: while combat is active the selected
+     * protection prayer is toggled off and immediately back on every game tick.
+     * If combat begins with prayer off, the first pulse simply enables it.
+     */
+    private void handlePerfectFlick() {
+        boolean inCombat = Rs2Player.isInteracting()
+                || !currentMonstersAttackingUsRef.get().isEmpty()
+                || hasPendingPreArm();
+        if (!inCombat) {
+            disableProtectionPrayersOutOfCombat();
+            return;
+        }
+
+        Rs2PrayerEnum prayer = getPerfectFlickPrayer();
+        if (prayer == null) {
+            return;
+        }
+
+        if (Rs2Prayer.isPrayerActive(prayer)) {
+            Rs2Prayer.toggle(prayer);
+            Rs2Prayer.toggle(prayer);
+            log.debug("Perfect-flicked {}", prayer);
+        } else {
+            Rs2Prayer.toggle(prayer);
+            log.debug("Enabled {} for perfect flicking", prayer);
+        }
+    }
+
+    private Rs2PrayerEnum getPerfectFlickPrayer() {
+        if (activePrayer != null && activePrayer != SlayerPrayer.NONE) {
+            return activePrayer.getPrayer();
+        }
+        if (hasPendingPreArm() && preArmedPrayer != null) {
+            return preArmedPrayer;
+        }
+
+        for (SlayerMonster monster :
+                currentMonstersAttackingUsRef.get()) {
+            if (!monster.npc.isDead()) {
+                return getPrayerToActivate(monster);
+            }
+        }
+        return Rs2PrayerEnum.PROTECT_MELEE;
+    }
+
+    /**
+     * Arms protection before the script clicks Attack. Waiting until an NPC
+     * visibly attacks can already be too late for that server tick.
+     */
+    public void prepareForIncomingAttack(Rs2NpcModel npc) {
+        if (!usesTimedProtectionPrayer() || npc == null || npc.isDead()) {
+            return;
+        }
+
+        Rs2PrayerEnum prayer = getPrayerForNpc(npc);
+        if (prayer != null && !Rs2Prayer.isPrayerActive(prayer)) {
+            Rs2Prayer.toggle(prayer, true);
+            log.debug("Pre-armed {} before attacking {}",
+                    prayer, npc.getName());
+        }
+        preArmedNpcIndex = npc.getIndex();
+        preArmedPrayer = prayer;
+        preArmExpiresAtTick =
+                Microbot.getClient().getTickCount()
+                        + PRE_ARM_TIMEOUT_TICKS;
+    }
+
+    /**
+     * Ranged and magic protection is normally resolved when the projectile is
+     * launched, not when it later reaches the player. Use that launch to
+     * synchronize the next predicted attack.
+     */
+    public void onProjectileMoved(Projectile projectile) {
+        if (!usesLazyFlick() || projectile == null) {
+            return;
+        }
+
+        Actor source = projectile.getSourceActor();
+        Actor target = projectile.getTargetActor();
+        if (!(source instanceof NPC)
+                || target != Microbot.getClient().getLocalPlayer()) {
+            return;
+        }
+
+        int sourceIndex = ((NPC) source).getIndex();
+        int currentTick = Microbot.getClient().getTickCount();
+        currentMonstersAttackingUsRef.get().stream()
+                .filter(monster ->
+                        monster.npc.getIndex() == sourceIndex)
+                .filter(monster ->
+                        monster.attackStyle != AttackStyle.MELEE)
+                .findFirst()
+                .ifPresent(monster ->
+                        monster.markAttackObserved(currentTick));
+    }
+
+    private void disableProtectionPrayersOutOfCombat() {
+        if (currentMonstersAttackingUsRef.get().isEmpty()
+                && !Rs2Player.isInteracting()
+                && (Rs2Prayer.isPrayerActive(
+                        Rs2PrayerEnum.PROTECT_MELEE)
+                    || Rs2Prayer.isPrayerActive(
+                        Rs2PrayerEnum.PROTECT_MAGIC)
+                    || Rs2Prayer.isPrayerActive(
+                        Rs2PrayerEnum.PROTECT_RANGE)
+                    || Rs2Prayer.isQuickPrayerEnabled())) {
             Rs2Prayer.disableAllPrayers();
+        }
+    }
+
+    private void disableProtectionPrayers() {
+        if (Rs2Prayer.isPrayerActive(
+                Rs2PrayerEnum.PROTECT_MELEE)) {
+            Rs2Prayer.toggle(
+                    Rs2PrayerEnum.PROTECT_MELEE, false);
+        }
+        if (Rs2Prayer.isPrayerActive(
+                Rs2PrayerEnum.PROTECT_MAGIC)) {
+            Rs2Prayer.toggle(
+                    Rs2PrayerEnum.PROTECT_MAGIC, false);
+        }
+        if (Rs2Prayer.isPrayerActive(
+                Rs2PrayerEnum.PROTECT_RANGE)) {
+            Rs2Prayer.toggle(
+                    Rs2PrayerEnum.PROTECT_RANGE, false);
         }
     }
 
@@ -170,14 +438,43 @@ public class SlayerFlickerScript {
     }
 
     /**
-     * Called when player is hit - resets attack timers
+     * Called when a hitsplat is applied to the local player.
      */
     public void onPlayerHit() {
-        if (!isRunning) return;
+        if (!usesLazyFlick()) return;
 
-        // Reset attack timers when we get hit (helps re-sync timing)
-        resetLastAttack(true);
-        // Note: Don't disable prayers here - if we got hit, we want protection ON
+        // A local-player hitsplat is a reliable completion signal for ordinary
+        // melee attacks. Projectile attacks are synchronized at launch because
+        // their impact can occur several ticks later.
+        List<SlayerMonster> meleeAttackers =
+                currentMonstersAttackingUsRef.get().stream()
+                        .filter(monster ->
+                                !monster.npc.isDead())
+                        .filter(monster ->
+                                monster.attackStyle
+                                    == AttackStyle.MELEE)
+                        .collect(Collectors.toList());
+
+        List<SlayerMonster> animatingAttackers =
+                meleeAttackers.stream()
+                        .filter(monster ->
+                                monster.npc.getAnimation() != -1)
+                        .collect(Collectors.toList());
+
+        // A hitsplat event has no source actor. In multi-combat, only assign it
+        // when one animating melee NPC is unambiguous; otherwise keep every
+        // uncertain cycle protected instead of risking a false resync.
+        List<SlayerMonster> observedAttackers;
+        if (meleeAttackers.size() == 1) {
+            observedAttackers = meleeAttackers;
+        } else if (animatingAttackers.size() == 1) {
+            observedAttackers = animatingAttackers;
+        } else {
+            observedAttackers = new ArrayList<>();
+        }
+        int currentTick = Microbot.getClient().getTickCount();
+        observedAttackers.forEach(monster ->
+                monster.markAttackObserved(currentTick));
     }
 
     public void resetLastAttack(boolean forceReset) {
@@ -185,6 +482,12 @@ public class SlayerFlickerScript {
         currentMonstersAttackingUsRef.updateAndGet(monsters -> {
             List<SlayerMonster> updated = new ArrayList<>(monsters);
             for (Rs2NpcModel npc : npcs) {
+                if (npc.getIndex() == preArmedNpcIndex) {
+                    preArmedNpcIndex = -1;
+                    preArmExpiresAtTick = -1;
+                    preArmedPrayer = null;
+                }
+
                 SlayerMonster m = updated.stream()
                         .filter(x -> x.npc.getIndex() == npc.getIndex())
                         .findFirst()
@@ -195,18 +498,9 @@ public class SlayerFlickerScript {
                 AttackStyle attackStyle = (style != null) ? mapToAttackStyle(style) : AttackStyle.MELEE;
 
                 if (m != null) {
-                    int attackSpeed = m.getAttackSpeed();
-                    if (forceReset && (m.lastAttack <= 0 || npc.getAnimation() != -1)) {
-                        m.lastAttack = attackSpeed;
-                    }
-                    if ((!npc.isDead() && m.lastAttack <= 0) ||
-                            (!npc.isDead() && npc.getGraphic() != -1)) {
-                        m.lastAttack = (npc.getGraphic() != -1 && attackStyle != AttackStyle.MELEE)
-                                ? attackSpeed - 2 + tickToFlick
-                                : attackSpeed;
-                    }
-                    if (m.lastAttack <= -attackSpeed / 2) {
-                        updated.remove(m);
+                    m.attackStyle = attackStyle;
+                    if (forceReset) {
+                        m.markAttackCycleUncertain();
                     }
                 } else if (!npc.isDead()) {
                     var stats = Rs2NpcManager.getStats(npc.getId());
@@ -220,6 +514,63 @@ public class SlayerFlickerScript {
             }
             return updated;
         });
+    }
+
+    private boolean hasPendingPreArm() {
+        if (preArmedNpcIndex < 0 || preArmExpiresAtTick < 0) {
+            return false;
+        }
+
+        if (Microbot.getClient().getTickCount()
+                <= preArmExpiresAtTick) {
+            return true;
+        }
+
+        preArmedNpcIndex = -1;
+        preArmExpiresAtTick = -1;
+        preArmedPrayer = null;
+        return false;
+    }
+
+    private boolean usesTimedProtectionPrayer() {
+        if (!isRunning || config == null) {
+            return false;
+        }
+
+        PrayerFlickStyle style = config.prayerFlickStyle();
+        return style == PrayerFlickStyle.LAZY_FLICK
+                || style == PrayerFlickStyle.PERFECT_LAZY_FLICK
+                || style == PrayerFlickStyle.MIXED_LAZY_FLICK
+                || style == PrayerFlickStyle.PERFECT_FLICK;
+    }
+
+    private boolean usesLazyFlick() {
+        if (!isRunning || config == null) {
+            return false;
+        }
+
+        PrayerFlickStyle style = config.prayerFlickStyle();
+        return style == PrayerFlickStyle.LAZY_FLICK
+                || style == PrayerFlickStyle.PERFECT_LAZY_FLICK
+                || style == PrayerFlickStyle.MIXED_LAZY_FLICK;
+    }
+
+    private Rs2PrayerEnum getPrayerForNpc(Rs2NpcModel npc) {
+        if (activePrayer != null && activePrayer != SlayerPrayer.NONE) {
+            return activePrayer.getPrayer();
+        }
+
+        String style = Rs2NpcManager.getAttackStyle(npc.getId());
+        AttackStyle attackStyle = style != null
+                ? mapToAttackStyle(style) : AttackStyle.MELEE;
+        switch (attackStyle) {
+            case MAGE:
+                return Rs2PrayerEnum.PROTECT_MAGIC;
+            case RANGED:
+                return Rs2PrayerEnum.PROTECT_RANGE;
+            default:
+                return Rs2PrayerEnum.PROTECT_MELEE;
+        }
     }
 
     /**

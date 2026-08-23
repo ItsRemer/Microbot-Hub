@@ -44,6 +44,7 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -100,11 +101,11 @@ public class VorkathScript extends Script {
     }
 
     private void calculateState() {
-        if (Microbot.getRs2NpcCache().query().withId(NpcID.VORKATH).first() != null) {
+        if (findNpcById(NpcID.VORKATH) != null) {
             state = State.FIGHT_VORKATH;
             return;
         }
-        if (Microbot.getRs2NpcCache().query().withId(NpcID.VORKATH_SLEEPING).first() != null) {
+        if (findNpcById(NpcID.VORKATH_SLEEPING) != null) {
             state = State.PREPARE_FIGHT;
             return;
         }
@@ -118,6 +119,72 @@ public class VorkathScript extends Script {
         }
         if (Microbot.getRs2NpcCache().query().withId(NpcID.TORFINN_COLLECT_UNGAEL).first() != null) {
             state = State.WALK_TO_VORKATH;
+        }
+    }
+
+    /**
+     * Near Reality can place instanced NPCs in the top-level world view before that
+     * view has been registered with Microbot's NPC cache. Fall back to the live
+     * top-level view so arena detection does not depend on cache registration timing.
+     */
+    private Rs2NpcModel findNpcById(int npcId) {
+        Rs2NpcModel cachedNpc = Microbot.getRs2NpcCache().query().withId(npcId).first();
+        if (cachedNpc != null) {
+            return cachedNpc;
+        }
+
+        return Microbot.getClientThread().runOnClientThreadOptional(() -> {
+            WorldView worldView = Microbot.getClient().getTopLevelWorldView();
+            if (worldView == null) {
+                return null;
+            }
+
+            return worldView.npcs().stream()
+                    .filter(Objects::nonNull)
+                    .filter(npc -> npc.getId() == npcId)
+                    .map(Rs2NpcModel::new)
+                    .findFirst()
+                    .orElse(null);
+        }).orElse(null);
+    }
+
+    private Rs2NpcModel findNpcByName(String npcName) {
+        Rs2NpcModel cachedNpc = Microbot.getRs2NpcCache().query().withName(npcName).firstOnClientThread();
+        if (cachedNpc != null) {
+            return cachedNpc;
+        }
+
+        return Microbot.getClientThread().runOnClientThreadOptional(() -> {
+            WorldView worldView = Microbot.getClient().getTopLevelWorldView();
+            if (worldView == null) {
+                return null;
+            }
+
+            return worldView.npcs().stream()
+                    .filter(Objects::nonNull)
+                    .filter(npc -> npc.getName() != null && npc.getName().equalsIgnoreCase(npcName))
+                    .map(Rs2NpcModel::new)
+                    .findFirst()
+                    .orElse(null);
+        }).orElse(null);
+    }
+
+    private void syncVorkathArenaState() {
+        if (state != State.BANKING
+                && state != State.TELEPORT_TO_RELLEKKA
+                && state != State.WALK_TO_VORKATH_ISLAND
+                && state != State.WALK_TO_VORKATH) {
+            return;
+        }
+
+        Rs2NpcModel activeVorkath = findNpcById(NpcID.VORKATH);
+        if (activeVorkath != null) {
+            state = State.FIGHT_VORKATH;
+            return;
+        }
+
+        if (findNpcById(NpcID.VORKATH_SLEEPING) != null) {
+            state = State.PREPARE_FIGHT;
         }
     }
 
@@ -155,6 +222,8 @@ public class VorkathScript extends Script {
                     calculateState();
                     primaryBolts = Rs2Equipment.get(EquipmentInventorySlot.AMMO) != null ? Rs2Equipment.get(EquipmentInventorySlot.AMMO).getName() : "";
                 }
+
+                syncVorkathArenaState();
 
                 if (state == State.FIGHT_VORKATH && Rs2Equipment.get(EquipmentInventorySlot.AMMO) == null) {
                     leaveVorkath();
@@ -254,11 +323,11 @@ public class VorkathScript extends Script {
                         boolean result = drinkPotions();
 
                         if (result) {
-                            Rs2NpcModel sleepingVorkath = Microbot.getRs2NpcCache().query().withId(NpcID.VORKATH_SLEEPING).first();
+                            Rs2NpcModel sleepingVorkath = findNpcById(NpcID.VORKATH_SLEEPING);
                             if (sleepingVorkath != null) {
                                 sleepingVorkath.click("Poke");
                                 Rs2Player.waitForWalking();
-                                sleepingVorkath = Microbot.getRs2NpcCache().query().withId(NpcID.VORKATH_SLEEPING).first();
+                                sleepingVorkath = findNpcById(NpcID.VORKATH_SLEEPING);
                                 if (sleepingVorkath != null) {
                                     sleepingVorkath.click("Poke");
                                 }
@@ -267,7 +336,7 @@ public class VorkathScript extends Script {
                             walkToCenter();
                             Rs2Player.waitForWalking();
                             handlePrayer();
-                            sleepUntil(() -> Microbot.getRs2NpcCache().query().withId(NpcID.VORKATH).first() != null);
+                            sleepUntil(() -> findNpcById(NpcID.VORKATH) != null);
                             if (doesProjectileExistById(redProjectileId)) {
                                 handleRedBall();
                                 sleep(300);
@@ -276,7 +345,7 @@ public class VorkathScript extends Script {
                         }
                         break;
                     case FIGHT_VORKATH:
-                        vorkath = Microbot.getRs2NpcCache().query().withId(NpcID.VORKATH).first();
+                        vorkath = findNpcById(NpcID.VORKATH);
                         if (vorkath == null || vorkath.isDead()) {
                             vorkathSessionKills++;
                             tempVorkathKills--;
@@ -328,16 +397,16 @@ public class VorkathScript extends Script {
                         }
                         break;
                     case ZOMBIE_SPAWN:
-                        if (Microbot.getRs2NpcCache().query().withId(NpcID.VORKATH).first() == null) {
+                        if (findNpcById(NpcID.VORKATH) == null) {
                             state = State.FIGHT_VORKATH;
                         }
                         togglePrayer(false);
                         Rs2Player.eatAt(80);
                         drinkPrayer();
-                        Rs2NpcModel zombieSpawn = Microbot.getRs2NpcCache().query().withName(ZOMBIFIED_SPAWN).firstOnClientThread();
+                        Rs2NpcModel zombieSpawn = findNpcByName(ZOMBIFIED_SPAWN);
                         if (zombieSpawn != null) {
                             Rs2NpcModel currentSpawn;
-                            while ((currentSpawn = Microbot.getRs2NpcCache().query().withName(ZOMBIFIED_SPAWN).firstOnClientThread()) != null
+                            while ((currentSpawn = findNpcByName(ZOMBIFIED_SPAWN)) != null
                                     && !currentSpawn.isDead()
                                     && !doesProjectileExistById(146)) {
                                 Rs2Magic.castOn(MagicAction.CRUMBLE_UNDEAD, currentSpawn);
@@ -347,7 +416,7 @@ public class VorkathScript extends Script {
                             togglePrayer(true);
                             Rs2Tab.switchTo(InterfaceTab.INVENTORY);
                             state = State.FIGHT_VORKATH;
-                            sleepUntil(() -> Microbot.getRs2NpcCache().query().withName(ZOMBIFIED_SPAWN).firstOnClientThread() == null);
+                            sleepUntil(() -> findNpcByName(ZOMBIFIED_SPAWN) == null);
                             if (doesProjectileExistById(redProjectileId)) {
                                 handleRedBall();
                                 sleep(300);
@@ -580,7 +649,7 @@ public class VorkathScript extends Script {
     private void handleRedBall() {
         if (doesProjectileExistById(redProjectileId)) {
             redBallWalk();
-            Rs2NpcModel vorkathNpc = Microbot.getRs2NpcCache().query().withName("Vorkath").firstOnClientThread();
+            Rs2NpcModel vorkathNpc = findNpcByName("Vorkath");
             if (vorkathNpc != null) {
                 vorkathNpc.click("Attack");
             }
@@ -692,7 +761,7 @@ public class VorkathScript extends Script {
     }
 
     private void testWooxWalk() {
-        vorkath = Microbot.getRs2NpcCache().query().withId(NpcID.VORKATH_SLEEPING).first();
+        vorkath = findNpcById(NpcID.VORKATH_SLEEPING);
 
         Object[] clientState = Microbot.getClientThread().invoke(() -> {
             WorldPoint playerLoc = Microbot.getClient().getLocalPlayer().getWorldLocation();

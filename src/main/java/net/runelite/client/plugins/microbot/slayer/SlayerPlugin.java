@@ -4,11 +4,12 @@ import com.google.inject.Provides;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
-import net.runelite.api.Hitsplat;
+import net.runelite.api.ChatMessageType;
 import net.runelite.api.NPC;
 import net.runelite.api.Player;
 import net.runelite.api.Projectile;
 import net.runelite.api.events.ActorDeath;
+import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.HitsplatApplied;
 import net.runelite.api.events.NpcDespawned;
@@ -22,9 +23,9 @@ import net.runelite.client.plugins.microbot.PluginConstants;
 import net.runelite.client.plugins.microbot.slayer.combat.SlayerDodgeScript;
 import net.runelite.client.plugins.microbot.slayer.combat.SlayerFlickerScript;
 import net.runelite.client.plugins.microbot.slayer.combat.SlayerHighAlchScript;
-import net.runelite.client.plugins.microbot.util.player.Rs2Player;
 import net.runelite.client.plugins.microbot.util.prayer.Rs2Prayer;
 import net.runelite.client.ui.overlay.OverlayManager;
+import net.runelite.client.util.Text;
 
 import javax.inject.Inject;
 import java.awt.*;
@@ -42,7 +43,7 @@ import java.awt.*;
 @Slf4j
 public class SlayerPlugin extends Plugin {
 
-    static final String version = "1.1.0";
+    static final String version = "1.2.21-nr";
 
     @Inject
     private SlayerConfig config;
@@ -76,7 +77,7 @@ public class SlayerPlugin extends Plugin {
 
     @Getter
     @Setter
-    private static SlayerState state = SlayerState.IDLE;
+    private static volatile SlayerState state = SlayerState.IDLE;
 
     @Getter
     @Setter
@@ -120,13 +121,27 @@ public class SlayerPlugin extends Plugin {
     @Subscribe
     public void onGameTick(GameTick gameTick) {
         try {
-            // Update dodge script enabled state from config
-            dodgeScript.setEnabled(config.dodgeProjectiles());
+            if (state == SlayerState.RECOVERING_FROM_DEATH) {
+                dodgeScript.setEnabled(false);
+                flickerScript.suspendForNonCombat();
+                return;
+            }
+
+            boolean activeSlayerCombat =
+                    isActiveSlayerCombat();
+            dodgeScript.setEnabled(
+                    config.dodgeProjectiles()
+                            && activeSlayerCombat);
+            if (!activeSlayerCombat) {
+                flickerScript.suspendForNonCombat();
+                return;
+            }
 
             PrayerFlickStyle style = config.prayerFlickStyle();
             if (style == PrayerFlickStyle.LAZY_FLICK ||
                 style == PrayerFlickStyle.PERFECT_LAZY_FLICK ||
-                style == PrayerFlickStyle.MIXED_LAZY_FLICK) {
+                style == PrayerFlickStyle.MIXED_LAZY_FLICK ||
+                style == PrayerFlickStyle.PERFECT_FLICK) {
                 flickerScript.onGameTick();
             }
         } catch (Exception e) {
@@ -137,6 +152,7 @@ public class SlayerPlugin extends Plugin {
     @Subscribe
     public void onNpcDespawned(NpcDespawned npcDespawned) {
         try {
+            if (!isActiveSlayerCombat()) return;
             PrayerFlickStyle style = config.prayerFlickStyle();
             if (style == PrayerFlickStyle.LAZY_FLICK ||
                 style == PrayerFlickStyle.PERFECT_LAZY_FLICK ||
@@ -151,12 +167,13 @@ public class SlayerPlugin extends Plugin {
     @Subscribe
     public void onHitsplatApplied(HitsplatApplied event) {
         try {
+            if (!isActiveSlayerCombat()) return;
             if (event.getActor() != Microbot.getClient().getLocalPlayer()) return;
 
-            final Hitsplat hitsplat = event.getHitsplat();
+            final Object hitsplat = event.getHitsplat();
             PrayerFlickStyle style = config.prayerFlickStyle();
 
-            if (hitsplat.isMine() && event.getActor().getInteracting() instanceof NPC &&
+            if (isMineHitsplat(hitsplat) && event.getActor().getInteracting() instanceof NPC &&
                 (style == PrayerFlickStyle.LAZY_FLICK ||
                  style == PrayerFlickStyle.PERFECT_LAZY_FLICK ||
                  style == PrayerFlickStyle.MIXED_LAZY_FLICK)) {
@@ -168,11 +185,42 @@ public class SlayerPlugin extends Plugin {
     }
 
     @Subscribe
+    public void onChatMessage(ChatMessage event) {
+        if (event.getType() != ChatMessageType.GAMEMESSAGE
+                && event.getType() != ChatMessageType.SPAM) {
+            return;
+        }
+
+        slayerScript.observeTaskText(Text.removeTags(event.getMessage()));
+    }
+
+    /**
+     * Near-Reality exposes Hitsplat as a class while upstream RuneLite exposes
+     * it as an interface. Reflective dispatch keeps this external plugin
+     * binary-compatible with either API shape.
+     */
+    private static boolean isMineHitsplat(Object hitsplat) {
+        if (hitsplat == null) {
+            return false;
+        }
+        try {
+            return Boolean.TRUE.equals(
+                hitsplat.getClass().getMethod("isMine").invoke(hitsplat));
+        } catch (ReflectiveOperationException e) {
+            log.debug("Unable to inspect hitsplat ownership", e);
+            return false;
+        }
+    }
+
+    @Subscribe
     public void onProjectileMoved(ProjectileMoved event) {
         try {
-            if (!config.dodgeProjectiles()) return;
+            if (!isActiveSlayerCombat()) return;
 
             Projectile projectile = event.getProjectile();
+            flickerScript.onProjectileMoved(projectile);
+
+            if (!config.dodgeProjectiles()) return;
             // Only track projectiles targeting a WorldPoint (AOE attacks), not those targeting actors
             if (projectile.getTargetActor() == null) {
                 dodgeScript.addProjectile(projectile);
@@ -180,6 +228,12 @@ public class SlayerPlugin extends Plugin {
         } catch (Exception e) {
             log.error("Slayer Plugin onProjectileMoved Error: " + e.getMessage());
         }
+    }
+
+    private static boolean isActiveSlayerCombat() {
+        return state == SlayerState.FIGHTING
+                && hasTask
+                && taskRemaining > 0;
     }
 
     @Subscribe
@@ -195,27 +249,19 @@ public class SlayerPlugin extends Plugin {
                 return;
             }
 
-            // Player died - log out immediately to pause gravestone timer
-            log.warn("Player died! Logging out to pause gravestone timer.");
+            log.warn("Player died in League mode; waiting for the Home "
+                    + "respawn and then resuming the Slayer task");
 
-            // Disable prayers immediately
             Rs2Prayer.disableAllPrayers();
-
-            // Reset state
-            state = SlayerState.IDLE;
-
-            // Stop all scripts first so they don't interfere with logout
-            slayerScript.shutdown();
-            flickerScript.stop();
-            dodgeScript.shutdown();
-            highAlchScript.shutdown();
-
-            // Log out to pause the gravestone timer
-            Rs2Player.logout();
-
-            // Show message after logout attempt
-            Microbot.showMessage("You died! Logged out to pause gravestone timer. Recover your items manually.");
-            log.info("Plugin stopped and logged out due to player death.");
+            flickerScript.resetCombatTracking();
+            dodgeScript.clearProjectiles();
+            slayerScript.requestDeathRecovery();
+            Microbot.getClient().addChatMessage(
+                    ChatMessageType.GAMEMESSAGE,
+                    "",
+                    "<col=00ffff>[Slayer] Death detected; recovering at "
+                            + "Home and resuming the current task.</col>",
+                    null);
         } catch (Exception e) {
             log.error("Slayer Plugin onActorDeath Error: " + e.getMessage());
         }

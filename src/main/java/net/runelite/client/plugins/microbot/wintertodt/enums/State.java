@@ -9,5 +9,7 @@ public enum State {
     CHOP_ROOTS,
     FLETCH_LOGS,
     BURN_LOGS,
-    FIX_BRAZIER
+    FIX_BRAZIER,
+    MAKE_POTIONS,
+    HELP_PYROMANCER
 }

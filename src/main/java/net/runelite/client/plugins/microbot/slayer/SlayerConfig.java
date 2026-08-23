@@ -65,6 +65,50 @@ public interface SlayerConfig extends Config {
         return true;
     }
 
+    @ConfigItem(
+            keyName = "useNearRealityTeleports",
+            name = "Use NR Teleports",
+            description = "Use Near-Reality's learned teleport catalog for task travel and banking",
+            position = 4,
+            section = generalSection
+    )
+    default boolean useNearRealityTeleports() {
+        return true;
+    }
+
+    @ConfigItem(
+            keyName = "useHomeSlayerMasters",
+            name = "Use Home Slayer Masters",
+            description = "Get, skip, and block tasks using the Slayer masters at League Home",
+            position = 5,
+            section = generalSection
+    )
+    default boolean useHomeSlayerMasters() {
+        return true;
+    }
+
+    @ConfigItem(
+            keyName = "enableStuckWatchdog",
+            name = "Stuck Logout",
+            description = "Log out and stop Slayer when no meaningful progress is detected",
+            position = 6,
+            section = generalSection
+    )
+    default boolean enableStuckWatchdog() {
+        return true;
+    }
+
+    @ConfigItem(
+            keyName = "stuckLogoutMinutes",
+            name = "Stuck Timeout (Minutes)",
+            description = "Minutes without movement, XP, task, inventory, or equipment progress before logging out",
+            position = 7,
+            section = generalSection
+    )
+    default int stuckLogoutMinutes() {
+        return 5;
+    }
+
     // =====================
     // Task Management Section
     // =====================
@@ -176,10 +220,32 @@ public interface SlayerConfig extends Config {
     }
 
     @ConfigItem(
+            keyName = "fallbackFoodAmount",
+            name = "Fallback Food Amount",
+            description = "Food to withdraw when the task's inventory setup is missing; unrelated equipped gear is kept",
+            position = 2,
+            section = bankingSection
+    )
+    default int fallbackFoodAmount() {
+        return 20;
+    }
+
+    @ConfigItem(
+            keyName = "fallbackMeleeWeapon",
+            name = "Fallback Melee Weapon",
+            description = "Weapon to equip for setup-free melee tasks; monster-specific weapons take priority (blank keeps the current weapon)",
+            position = 3,
+            section = bankingSection
+    )
+    default String fallbackMeleeWeapon() {
+        return "Dragon scimitar";
+    }
+
+    @ConfigItem(
             keyName = "potionThreshold",
             name = "Prayer Potion Threshold",
             description = "Bank when prayer potion/super restore doses drop below this amount (0 to disable)",
-            position = 2,
+            position = 4,
             section = bankingSection
     )
     default int potionThreshold() {

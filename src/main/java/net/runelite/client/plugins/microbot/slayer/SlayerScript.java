@@ -2,23 +2,31 @@ package net.runelite.client.plugins.microbot.slayer;
 
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Actor;
+import net.runelite.api.EquipmentInventorySlot;
 import net.runelite.api.GameState;
 import net.runelite.api.Player;
 import net.runelite.api.Skill;
 import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.gameval.ItemID;
+import net.runelite.api.gameval.VarPlayerID;
 import static net.runelite.api.gameval.VarbitID.SLAYER_AUTOKILL_DESERTLIZARDS;
 import static net.runelite.api.gameval.VarbitID.SLAYER_AUTOKILL_GARGOYLES;
 import static net.runelite.api.gameval.VarbitID.SLAYER_AUTOKILL_ROCKSLUGS;
 import net.runelite.api.widgets.Widget;
+import net.runelite.client.config.ConfigManager;
 import net.runelite.client.plugins.microbot.Microbot;
 import net.runelite.client.plugins.microbot.Script;
 import net.runelite.client.plugins.microbot.breakhandler.BreakHandlerScript;
 import net.runelite.client.plugins.microbot.inventorysetups.MInventorySetupsPlugin;
+import net.runelite.client.plugins.microbot.nearreality.teleport.NearRealityTeleportResult;
+import net.runelite.client.plugins.microbot.nearreality.teleport.NearRealityTeleportService;
+import net.runelite.client.plugins.microbot.shortestpath.ShortestPathPlugin;
+import net.runelite.client.plugins.microbot.shortestpath.Transport;
 import net.runelite.client.plugins.microbot.util.Rs2InventorySetup;
 import net.runelite.client.plugins.microbot.util.bank.Rs2Bank;
 import net.runelite.client.plugins.microbot.util.combat.Rs2Combat;
 import net.runelite.client.plugins.microbot.util.dialogues.Rs2Dialogue;
+import net.runelite.client.plugins.microbot.util.equipment.Rs2Equipment;
 import net.runelite.client.plugins.microbot.api.npc.models.Rs2NpcModel;
 import net.runelite.client.plugins.microbot.api.tileobject.models.Rs2TileObjectModel;
 import net.runelite.client.plugins.microbot.util.gameobject.Rs2Cannon;
@@ -44,6 +52,7 @@ import net.runelite.client.plugins.microbot.util.walker.Rs2Walker;
 import net.runelite.client.plugins.microbot.util.widget.Rs2Widget;
 import net.runelite.client.plugins.microbot.slayer.profile.SlayerProfileManager;
 import net.runelite.client.plugins.microbot.slayer.profile.SlayerTaskProfileJson;
+import net.runelite.client.plugins.slayer.Task;
 
 import javax.inject.Inject;
 import java.awt.event.KeyEvent;
@@ -51,6 +60,8 @@ import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Random;
 import java.util.Set;
@@ -68,6 +79,98 @@ public class SlayerScript extends Script {
     private long lastLootTime = 0;
     private static final int ARRIVAL_DISTANCE = 10;
     private static final int LOOT_DELAY_MS = 600;
+    private static final String NR_HOME_DESTINATION = "League Home Teleport";
+    private static final int NR_HOME_RADIUS = 64;
+    private static final int NR_TELEPORT_TIMEOUT_MS = 12_000;
+    private static final int NR_NEARBY_DESTINATION_RADIUS = 160;
+    private static final int FREMENNIK_STRANGE_FLOOR_OBJECT_ID = 16544;
+    private static final int NR_FREMENNIK_SHORTCUT_AGILITY_LEVEL = 81;
+    private static final int MAX_NR_TASK_TELEPORT_ATTEMPTS = 2;
+    private static final long NR_TELEPORT_RETRY_DELAY_MS = 4_000L;
+    private static final long NR_HOME_BANK_RETRY_DELAY_MS = 2_000L;
+    private static final long NR_HOME_BANK_WARNING_DELAY_MS = 15_000L;
+    private static final WorldPoint NR_HOME_REJUVENATION_POOL =
+            new WorldPoint(3083, 3494, 0);
+    private static final long NR_HOME_POOL_RETRY_DELAY_MS = 2_000L;
+    private static final long NR_HOME_POOL_WARNING_DELAY_MS = 15_000L;
+    private static final long DEATH_RESPAWN_GRACE_MS = 4_000L;
+    private static final long DEATH_HOME_TELEPORT_DELAY_MS = 8_000L;
+    private static final WorldPoint NR_HOBGOBLIN_DESTINATION =
+            new WorldPoint(3010, 9578, 0);
+    private static final String NR_HOBGOBLIN_LOCATION =
+            "Asgarnian Ice Dungeon";
+    private static final WorldPoint NR_CANIFIS_WEREWOLF_DESTINATION =
+            new WorldPoint(3495, 3491, 0);
+    private static final String NR_CANIFIS_WEREWOLF_LOCATION = "Canifis";
+    private static final int NR_CANIFIS_WEREWOLF_ATTACK_RADIUS = 18;
+    private static final List<String> NR_CANIFIS_WEREWOLF_TARGETS =
+            Arrays.asList(
+                    "Werewolf",
+                    "Boris",
+                    "Imre",
+                    "Yuri",
+                    "Joseph",
+                    "Nikolai",
+                    "Eduard",
+                    "Lev",
+                    "Georgy",
+                    "Svetlana",
+                    "Irina",
+                    "Alexis",
+                    "Milla",
+                    "Galina",
+                    "Sofiya",
+                    "Ksenia",
+                    "Yadviga",
+                    "Nikita",
+                    "Vera",
+                    "Zoja",
+                    "Liliya");
+    private static final String TASK_CONFIG_GROUP = "microbot-slayer";
+    private static final String LAST_TASK_NAME_KEY = "nrLastTaskName";
+    private static final String LAST_TASK_ID_KEY = "nrLastTaskId";
+    private static final long UNKNOWN_TASK_QUERY_DELAY_MS = 5_000L;
+    private static final long UNKNOWN_TASK_WARNING_DELAY_MS = 20_000L;
+    private static final int MAX_FALLBACK_FOOD_AMOUNT = 24;
+    private static final long FALLBACK_BANK_WARNING_DELAY_MS = 15_000L;
+    private static final long TASK_EQUIPMENT_WARNING_DELAY_MS = 15_000L;
+    private static final int WATCHDOG_EXCEPTION_LIMIT = 20;
+    private static final int WATCHDOG_LOGOUT_RETRIES = 3;
+    private static final List<String> FALLBACK_FOOD_PRIORITY =
+            Arrays.asList(
+                    "Manta ray",
+                    "Dark crab",
+                    "Anglerfish",
+                    "Sea turtle",
+                    "Shark",
+                    "Cooked karambwan",
+                    "Monkfish",
+                    "Swordfish",
+                    "Lobster");
+    private static final List<String> FALLBACK_PRAYER_PRIORITY =
+            Arrays.asList(
+                    "Prayer potion(4)",
+                    "Super restore(4)",
+                    "Sanfew serum(4)",
+                    "Prayer potion(3)",
+                    "Super restore(3)",
+                    "Sanfew serum(3)",
+                    "Prayer potion(2)",
+                    "Super restore(2)",
+                    "Sanfew serum(2)",
+                    "Prayer potion(1)",
+                    "Super restore(1)",
+                    "Sanfew serum(1)");
+    private static final List<String> FALLBACK_SUPER_ANTIFIRE_PRIORITY =
+            Arrays.asList(
+                    "Extended super antifire(4)",
+                    "Super antifire potion(4)",
+                    "Extended super antifire(3)",
+                    "Super antifire potion(3)",
+                    "Extended super antifire(2)",
+                    "Super antifire potion(2)",
+                    "Extended super antifire(1)",
+                    "Super antifire potion(1)");
     private static final int SLAYER_REWARD_POINTS_VARBIT = 4068;
     private static final int SKIP_TASK_COST = 30;
     private static final int MAX_SKIP_ATTEMPTS = 10;
@@ -101,6 +204,52 @@ public class SlayerScript extends Script {
     // Break handler resume tracking
     private boolean wasLoggedOut = false;
 
+    // Near-Reality travel state
+    private boolean nrTaskTeleportFinished = false;
+    private int nrTaskTeleportAttempts = 0;
+    private long nextNrTaskTeleportAttemptAt = 0L;
+    private long nextNrHomeTeleportAttemptAt = 0L;
+    private int nrBankHomeTeleportAttempts = 0;
+    private long nextNrHomeBankAttemptAt = 0L;
+    private long nextNrHomeBankWarningAt = 0L;
+    private SlayerState stateAfterHomePool = SlayerState.IDLE;
+    private boolean homePoolInteractionComplete = false;
+    private long nextNrHomePoolAttemptAt = 0L;
+    private long nextNrHomePoolWarningAt = 0L;
+    private volatile boolean deathRecoveryRequested = false;
+    private boolean deathRecoveryPrepared = false;
+    private volatile long deathDetectedAt = 0L;
+    private volatile WorldPoint deathLocation = null;
+    private volatile String observedTaskName = "";
+    private String lastKnownTaskName = "";
+    private int lastKnownTaskId = -1;
+    private boolean persistedTaskLoaded = false;
+    private long nextUnknownTaskQueryAt = 0L;
+    private long nextUnknownTaskWarningAt = 0L;
+    private int previousTaskRemaining = 0;
+    private boolean ignoreFallbackPrayerThreshold = false;
+    private boolean ignoreFallbackFoodThreshold = false;
+    private long nextFallbackBankWarningAt = 0L;
+    private long nextTaskEquipmentWarningAt = 0L;
+    private boolean setupFreeBankingActive = false;
+    private String lastMissingInventorySetupName = "";
+
+    // Stuck/error watchdog
+    private boolean watchdogInitialized = false;
+    private boolean watchdogTriggered = false;
+    private long watchdogLastProgressAt = 0L;
+    private long watchdogLastObjectiveProgressAt = 0L;
+    private long watchdogStateEnteredAt = 0L;
+    private WorldPoint watchdogLastPosition = null;
+    private String watchdogLastTaskName = "";
+    private int watchdogLastTaskRemaining = Integer.MIN_VALUE;
+    private long watchdogLastInventorySignature = Long.MIN_VALUE;
+    private long watchdogLastEquipmentSignature = Long.MIN_VALUE;
+    private long watchdogLastCombatExperience = Long.MIN_VALUE;
+    private SlayerState watchdogLastState = null;
+    private String watchdogLastProgressReason = "startup";
+    private int consecutiveScriptErrors = 0;
+
     // Cannon state tracking
     private boolean isUsingCannon = false;
     private boolean cannonPlaced = false;
@@ -122,6 +271,9 @@ public class SlayerScript extends Script {
     // JSON profile tracking
     private SlayerProfileManager profileManager = new SlayerProfileManager();
     private SlayerTaskProfileJson activeJsonProfile = null;
+
+    @Inject
+    private ConfigManager configManager;
 
     // All superior slayer monster names (requires "Bigger and Badder" unlock)
     private static final Set<String> SUPERIOR_MONSTERS = new HashSet<>(Arrays.asList(
@@ -164,6 +316,9 @@ public class SlayerScript extends Script {
         this.config = config;
         SlayerPlugin.setState(SlayerState.IDLE);
         initialSetupDone = false;
+        resetDeathRecoveryState();
+        resetWatchdog();
+        applyNearRealityTransportRequirements();
 
         // Load NPC location data required for Rs2Slayer.getSlayerTaskLocation()
         try {
@@ -180,6 +335,12 @@ public class SlayerScript extends Script {
             try {
                 if (!Microbot.isLoggedIn()) {
                     wasLoggedOut = true;
+                    if (!watchdogTriggered) {
+                        watchdogInitialized = false;
+                    }
+                    return;
+                }
+                if (watchdogTriggered) {
                     return;
                 }
                 if (!super.run()) return;
@@ -188,10 +349,12 @@ public class SlayerScript extends Script {
                 // Handle resume after break/logout
                 if (wasLoggedOut) {
                     wasLoggedOut = false;
+                    watchdogInitialized = false;
                     SlayerState currentState = SlayerPlugin.getState();
                     // If we were in a transient state, reset to re-evaluate
                     if (currentState != SlayerState.IDLE &&
-                        currentState != SlayerState.BANKING) {
+                        currentState != SlayerState.BANKING &&
+                        currentState != SlayerState.RESTORING_AT_HOME) {
                         log.info("Resuming after logout - resetting to DETECTING_TASK to re-evaluate");
                         SlayerPlugin.setState(SlayerState.DETECTING_TASK);
                     }
@@ -207,15 +370,38 @@ public class SlayerScript extends Script {
                 int remaining = 0;
 
                 if (hasTask) {
-                    taskName = Rs2Slayer.getSlayerTask();
                     remaining = Rs2Slayer.getSlayerTaskSize();
+                    taskName = resolveCurrentTaskName();
+                } else if (previousTaskRemaining > 0) {
+                    clearRememberedTask();
                 }
+                previousTaskRemaining = remaining;
 
                 SlayerPlugin.updateTaskInfo(hasTask, taskName, remaining);
 
-                // State machine
                 SlayerState currentState = SlayerPlugin.getState();
+                if (deathRecoveryRequested
+                        && currentState
+                            != SlayerState.RECOVERING_FROM_DEATH) {
+                    SlayerPlugin.setState(
+                            SlayerState.RECOVERING_FROM_DEATH);
+                    currentState =
+                            SlayerState.RECOVERING_FROM_DEATH;
+                }
+                if (checkSlayerWatchdog(
+                        currentState, taskName, remaining, hasTask)) {
+                    return;
+                }
 
+                if (hasTask && isBlank(taskName)
+                        && currentState
+                            != SlayerState.RECOVERING_FROM_DEATH) {
+                    handleUnknownTaskName();
+                    consecutiveScriptErrors = 0;
+                    return;
+                }
+
+                // State machine
                 // Update break handler lock state - only allow breaks during safe states
                 updateBreakHandlerLock(currentState);
 
@@ -233,7 +419,13 @@ public class SlayerScript extends Script {
                         handleBlockingTaskState();
                         break;
                     case DETECTING_TASK:
-                        handleDetectingTaskState(hasTask);
+                        handleDetectingTaskState(hasTask, taskName);
+                        break;
+                    case RECOVERING_FROM_DEATH:
+                        handleRecoveringFromDeathState();
+                        break;
+                    case RESTORING_AT_HOME:
+                        handleRestoringAtHomeState();
                         break;
                     case RESTORING_AT_POH:
                         handleRestoringAtPohState();
@@ -254,12 +446,329 @@ public class SlayerScript extends Script {
                         handleFightingState(hasTask, remaining);
                         break;
                 }
+                consecutiveScriptErrors = 0;
 
-            } catch (Exception ex) {
+            } catch (Throwable ex) {
+                if (ex instanceof ThreadDeath) {
+                    throw (ThreadDeath) ex;
+                }
                 log.error("Slayer script error: ", ex);
+                handleWatchdogScriptError(ex);
             }
         }, 0, 600, TimeUnit.MILLISECONDS);
         return true;
+    }
+
+    private boolean checkSlayerWatchdog(
+            SlayerState currentState,
+            String taskName,
+            int taskRemaining,
+            boolean hasTask) {
+        if (!config.enableStuckWatchdog()) {
+            watchdogInitialized = false;
+            return false;
+        }
+
+        long now = System.currentTimeMillis();
+        WorldPoint position = Rs2Player.getWorldLocation();
+        long inventorySignature = getInventoryWatchdogSignature();
+        long equipmentSignature = getEquipmentWatchdogSignature();
+        long combatExperience = getCombatExperienceSignature();
+
+        if (!watchdogInitialized) {
+            initializeWatchdogSnapshot(
+                    currentState,
+                    position,
+                    taskName,
+                    taskRemaining,
+                    inventorySignature,
+                    equipmentSignature,
+                    combatExperience,
+                    now);
+            return false;
+        }
+
+        if (isWatchdogSuspended(currentState, hasTask)) {
+            initializeWatchdogSnapshot(
+                    currentState,
+                    position,
+                    taskName,
+                    taskRemaining,
+                    inventorySignature,
+                    equipmentSignature,
+                    combatExperience,
+                    now);
+            return false;
+        }
+
+        boolean meaningfulProgress = false;
+        boolean objectiveProgress = false;
+        String progressReason = watchdogLastProgressReason;
+
+        if (!Objects.equals(position, watchdogLastPosition)) {
+            meaningfulProgress = true;
+            progressReason = "player position changed";
+        }
+        if (!Objects.equals(taskName, watchdogLastTaskName)) {
+            meaningfulProgress = true;
+            objectiveProgress = true;
+            progressReason = "Slayer task changed";
+        }
+        if (taskRemaining != watchdogLastTaskRemaining) {
+            meaningfulProgress = true;
+            objectiveProgress = true;
+            progressReason = "Slayer task count changed";
+        }
+        if (inventorySignature != watchdogLastInventorySignature) {
+            meaningfulProgress = true;
+            progressReason = "inventory changed";
+        }
+        if (equipmentSignature != watchdogLastEquipmentSignature) {
+            meaningfulProgress = true;
+            progressReason = "equipment changed";
+        }
+        if (combatExperience != watchdogLastCombatExperience) {
+            meaningfulProgress = true;
+            objectiveProgress = true;
+            progressReason = "combat or Slayer XP changed";
+        }
+
+        if (currentState != watchdogLastState) {
+            watchdogLastState = currentState;
+            watchdogStateEnteredAt = now;
+        }
+        if (meaningfulProgress) {
+            watchdogLastProgressAt = now;
+            watchdogLastProgressReason = progressReason;
+        }
+        if (objectiveProgress) {
+            watchdogLastObjectiveProgressAt = now;
+        }
+
+        watchdogLastPosition = position;
+        watchdogLastTaskName =
+                taskName == null ? "" : taskName;
+        watchdogLastTaskRemaining = taskRemaining;
+        watchdogLastInventorySignature = inventorySignature;
+        watchdogLastEquipmentSignature = equipmentSignature;
+        watchdogLastCombatExperience = combatExperience;
+
+        long timeoutMs = Math.max(
+                1, config.stuckLogoutMinutes())
+                * 60_000L;
+        long noProgressMs = now - watchdogLastProgressAt;
+        if (noProgressMs >= timeoutMs) {
+            return triggerWatchdogLogout(
+                    "no meaningful progress for "
+                            + formatWatchdogDuration(noProgressMs));
+        }
+
+        long hardTimeoutMs = timeoutMs * 3L;
+        if (currentState == SlayerState.FIGHTING) {
+            long noObjectiveProgressMs =
+                    now - watchdogLastObjectiveProgressAt;
+            if (noObjectiveProgressMs >= hardTimeoutMs) {
+                return triggerWatchdogLogout(
+                        "FIGHTING made no XP/task progress for "
+                                + formatWatchdogDuration(
+                                        noObjectiveProgressMs));
+            }
+        } else {
+            long stateDurationMs =
+                    now - watchdogStateEnteredAt;
+            if (stateDurationMs >= hardTimeoutMs) {
+                return triggerWatchdogLogout(
+                        currentState
+                                + " persisted for "
+                                + formatWatchdogDuration(
+                                        stateDurationMs));
+            }
+        }
+
+        return false;
+    }
+
+    private boolean isWatchdogSuspended(
+            SlayerState currentState,
+            boolean hasTask) {
+        if (!hasTask
+                && currentState == SlayerState.IDLE
+                && !config.getNewTask()) {
+            return true;
+        }
+        return !config.enableAutoCombat()
+                && (currentState == SlayerState.AT_LOCATION
+                    || currentState == SlayerState.FIGHTING);
+    }
+
+    private void initializeWatchdogSnapshot(
+            SlayerState currentState,
+            WorldPoint position,
+            String taskName,
+            int taskRemaining,
+            long inventorySignature,
+            long equipmentSignature,
+            long combatExperience,
+            long now) {
+        watchdogInitialized = true;
+        watchdogLastProgressAt = now;
+        watchdogLastObjectiveProgressAt = now;
+        watchdogStateEnteredAt = now;
+        watchdogLastPosition = position;
+        watchdogLastTaskName =
+                taskName == null ? "" : taskName;
+        watchdogLastTaskRemaining = taskRemaining;
+        watchdogLastInventorySignature = inventorySignature;
+        watchdogLastEquipmentSignature = equipmentSignature;
+        watchdogLastCombatExperience = combatExperience;
+        watchdogLastState = currentState;
+        watchdogLastProgressReason = "watchdog initialized";
+    }
+
+    private long getInventoryWatchdogSignature() {
+        return Rs2Inventory.items()
+                .mapToLong(item ->
+                        ((long) item.getId() << 32)
+                                ^ (item.getQuantity() & 0xffffffffL))
+                .sum();
+    }
+
+    private long getEquipmentWatchdogSignature() {
+        return Rs2Equipment.all()
+                .mapToLong(item ->
+                        ((long) item.getId() << 32)
+                                ^ (item.getQuantity() & 0xffffffffL))
+                .sum();
+    }
+
+    private long getCombatExperienceSignature() {
+        return (long) Microbot.getClient()
+                        .getSkillExperience(Skill.ATTACK)
+                + Microbot.getClient()
+                        .getSkillExperience(Skill.STRENGTH)
+                + Microbot.getClient()
+                        .getSkillExperience(Skill.DEFENCE)
+                + Microbot.getClient()
+                        .getSkillExperience(Skill.HITPOINTS)
+                + Microbot.getClient()
+                        .getSkillExperience(Skill.RANGED)
+                + Microbot.getClient()
+                        .getSkillExperience(Skill.MAGIC)
+                + Microbot.getClient()
+                        .getSkillExperience(Skill.SLAYER);
+    }
+
+    private void handleWatchdogScriptError(Throwable exception) {
+        if (config == null
+                || !config.enableStuckWatchdog()
+                || watchdogTriggered) {
+            return;
+        }
+
+        consecutiveScriptErrors++;
+        if (consecutiveScriptErrors < WATCHDOG_EXCEPTION_LIMIT) {
+            return;
+        }
+
+        String message = exception.getMessage();
+        triggerWatchdogLogout(
+                WATCHDOG_EXCEPTION_LIMIT
+                        + " consecutive script errors"
+                        + (message == null
+                            ? ""
+                            : ": " + message));
+    }
+
+    private boolean triggerWatchdogLogout(String reason) {
+        if (watchdogTriggered) {
+            return true;
+        }
+        watchdogTriggered = true;
+
+        SlayerState state = SlayerPlugin.getState();
+        WorldPoint position = Rs2Player.getWorldLocation();
+        long idleMs = System.currentTimeMillis()
+                - watchdogLastProgressAt;
+        log.error("Slayer watchdog triggered: reason={} state={} "
+                        + "task='{}' remaining={} position={} "
+                        + "lastProgress='{}' idle={}",
+                reason,
+                state,
+                getCurrentTaskName(),
+                watchdogLastTaskRemaining,
+                position,
+                watchdogLastProgressReason,
+                formatWatchdogDuration(idleMs));
+        Microbot.status = "Slayer watchdog: logging out";
+
+        try {
+            try {
+                deactivateProfilePrayer();
+            } catch (Exception prayerError) {
+                log.warn("Watchdog could not disable prayers",
+                        prayerError);
+            }
+            SlayerPlugin.setState(SlayerState.IDLE);
+
+            for (int attempt = 1;
+                    attempt <= WATCHDOG_LOGOUT_RETRIES
+                            && Microbot.isLoggedIn();
+                    attempt++) {
+                if (Rs2Combat.inCombat()) {
+                    log.warn("Watchdog logout attempt {} waiting for "
+                                    + "combat to end",
+                            attempt);
+                    sleepUntil(() -> !Rs2Combat.inCombat(),
+                            10_000);
+                }
+
+                log.warn("Watchdog logout attempt {} of {}",
+                        attempt, WATCHDOG_LOGOUT_RETRIES);
+                Rs2Player.logout();
+                sleepUntil(() -> !Microbot.isLoggedIn(), 5_000);
+            }
+
+            if (Microbot.isLoggedIn()) {
+                log.error("Watchdog could not confirm logout after {} "
+                                + "attempts; stopping Slayer anyway",
+                        WATCHDOG_LOGOUT_RETRIES);
+            } else {
+                log.warn("Slayer watchdog logout confirmed");
+            }
+        } catch (Exception logoutError) {
+            log.error("Slayer watchdog logout failed", logoutError);
+        } finally {
+            try {
+                shutdown();
+            } catch (Exception shutdownError) {
+                log.error("Slayer watchdog shutdown failed",
+                        shutdownError);
+                super.shutdown();
+            }
+        }
+        return true;
+    }
+
+    private String formatWatchdogDuration(long durationMs) {
+        long seconds = Math.max(0L, durationMs / 1_000L);
+        return (seconds / 60L) + "m " + (seconds % 60L) + "s";
+    }
+
+    private void resetWatchdog() {
+        watchdogInitialized = false;
+        watchdogTriggered = false;
+        watchdogLastProgressAt = 0L;
+        watchdogLastObjectiveProgressAt = 0L;
+        watchdogStateEnteredAt = 0L;
+        watchdogLastPosition = null;
+        watchdogLastTaskName = "";
+        watchdogLastTaskRemaining = Integer.MIN_VALUE;
+        watchdogLastInventorySignature = Long.MIN_VALUE;
+        watchdogLastEquipmentSignature = Long.MIN_VALUE;
+        watchdogLastCombatExperience = Long.MIN_VALUE;
+        watchdogLastState = null;
+        watchdogLastProgressReason = "startup";
+        consecutiveScriptErrors = 0;
     }
 
     private void handleIdleState(boolean hasTask, String taskName) {
@@ -312,9 +821,11 @@ public class SlayerScript extends Script {
                     SlayerPlugin.setState(SlayerState.SKIPPING_TASK);
                 } else if (isTaskOnSkipList(taskName)) {
                     // Also on skip list but can't afford that either
-                    log.error("Task '{}' cannot be blocked or skipped - insufficient points!", taskName);
-                    Microbot.showMessage("Cannot block/skip task '" + taskName + "' - insufficient slayer points. Logging out.");
-                    stopAndLogout();
+                    log.warn("Task '{}' cannot be blocked or skipped "
+                            + "with the available points; proceeding with "
+                            + "the task", taskName);
+                    SlayerPlugin.setState(
+                            SlayerState.DETECTING_TASK);
                 } else {
                     // Can't block, not on skip list - just do the task
                     log.info("Cannot afford to block task '{}', proceeding with task", taskName);
@@ -325,9 +836,11 @@ public class SlayerScript extends Script {
                 SlayerPlugin.setState(SlayerState.SKIPPING_TASK);
             } else if (isTaskOnSkipList(taskName)) {
                 // Task is on skip list but we can't afford to skip (insufficient points)
-                log.error("Task '{}' is on skip list but cannot skip - insufficient points!", taskName);
-                Microbot.showMessage("Cannot skip task '" + taskName + "' - insufficient slayer points. Logging out.");
-                stopAndLogout();
+                log.warn("Task '{}' is on the skip list but cannot be "
+                        + "skipped with the available points; proceeding "
+                        + "with the task", taskName);
+                SlayerPlugin.setState(
+                        SlayerState.DETECTING_TASK);
             } else {
                 log.info("Task '{}' received, transitioning to DETECTING_TASK", taskName);
                 SlayerPlugin.setState(SlayerState.DETECTING_TASK);
@@ -336,35 +849,334 @@ public class SlayerScript extends Script {
         }
 
         SlayerMaster master = config.slayerMaster();
-        WorldPoint masterLocation = master.getLocation();
-        SlayerPlugin.setCurrentLocation(master.getName());
-
-        // Check if we're close to the master
-        WorldPoint playerLocation = Rs2Player.getWorldLocation();
-        if (playerLocation == null) {
+        Rs2NpcModel masterNpc = reachSlayerMaster(master, "Getting task");
+        if (masterNpc == null) {
             return;
         }
 
-        int distance = playerLocation.distanceTo(masterLocation);
-
-        if (distance <= 5) {
-            // We're at the master, interact to get task
-            var masterNpc = Microbot.getRs2NpcCache().query().withName(master.getName()).nearestOnClientThread();
-            if (masterNpc != null) {
-                if (masterNpc.click("Assignment")) {
-                    log.info("Requesting task from {}", master.getName());
-                    sleepUntil(Rs2Dialogue::isInDialogue, 3000);
-                }
-            } else {
-                log.warn("Could not find slayer master: {}", master.getName());
-            }
+        boolean requested = masterNpc.click("Assignment")
+                || masterNpc.click("Get-task")
+                || masterNpc.click("Talk-to");
+        if (requested) {
+            log.info("Requesting task from {}", master.getName());
+            sleepUntil(() -> Rs2Dialogue.isInDialogue()
+                    || Rs2Slayer.hasSlayerTask(), 5_000);
         } else {
-            // Walk to the master
-            if (!Rs2Player.isMoving()) {
-                log.info("Walking to slayer master: {} at {}", master.getName(), masterLocation);
-                Rs2Walker.walkTo(masterLocation);
-            }
+            log.warn("No task interaction was available on Slayer master: {}", master.getName());
         }
+    }
+
+    private Rs2NpcModel reachSlayerMaster(SlayerMaster master, String purpose) {
+        String location = config.useHomeSlayerMasters()
+                ? "League Home - " + master.getName()
+                : master.getName();
+        SlayerPlugin.setCurrentLocation(location + " (" + purpose + ")");
+
+        Rs2NpcModel masterNpc = Microbot.getRs2NpcCache().query()
+                .withName(master.getName())
+                .nearestOnClientThread();
+        WorldPoint playerLocation = Rs2Player.getWorldLocation();
+        if (masterNpc != null && playerLocation != null) {
+            WorldPoint npcLocation = masterNpc.getWorldLocation();
+            if (config.useHomeSlayerMasters()) {
+                log.debug("Using direct Home-scene interaction for Slayer master {} at {}",
+                        master.getName(), npcLocation);
+                return masterNpc;
+            }
+            if (npcLocation != null && playerLocation.distanceTo(npcLocation) > 5) {
+                if (!Rs2Player.isMoving()) {
+                    log.info("Walking to Slayer master {} at {}", master.getName(), npcLocation);
+                    Rs2Walker.walkTo(npcLocation);
+                }
+                return null;
+            }
+            return masterNpc;
+        }
+
+        if (config.useHomeSlayerMasters()) {
+            if (!isNearRealityHome()) {
+                teleportToNearRealityHome("Slayer master " + purpose.toLowerCase());
+            } else {
+                log.debug("Waiting for Slayer master {} to become visible at League Home",
+                        master.getName());
+            }
+            return null;
+        }
+
+        if (playerLocation != null
+                && playerLocation.distanceTo(master.getLocation()) > 5
+                && !Rs2Player.isMoving()) {
+            log.info("Walking to Slayer master {} at {}", master.getName(), master.getLocation());
+            Rs2Walker.walkTo(master.getLocation());
+        }
+        return null;
+    }
+
+    private boolean isNearRealityHome() {
+        WorldPoint playerLocation = Rs2Player.getWorldLocation();
+        WorldPoint home = NearRealityTeleportService.getArrival(NR_HOME_DESTINATION)
+                .orElse(NR_HOME_REJUVENATION_POOL);
+        return playerLocation != null
+                && home != null
+                && playerLocation.getPlane() == home.getPlane()
+                && playerLocation.distanceTo2D(home) <= NR_HOME_RADIUS;
+    }
+
+    private boolean teleportToNearRealityHome(String reason) {
+        long now = System.currentTimeMillis();
+        if (now < nextNrHomeTeleportAttemptAt) {
+            return false;
+        }
+        if (Rs2Bank.isOpen()) {
+            Rs2Bank.closeBank();
+            sleepUntil(() -> !Rs2Bank.isOpen(), 2_000);
+        }
+
+        log.info("Using Near-Reality home teleport for {}", reason);
+        NearRealityTeleportResult result = NearRealityTeleportService.teleport(
+                NR_HOME_DESTINATION, NR_TELEPORT_TIMEOUT_MS);
+        nextNrHomeTeleportAttemptAt = System.currentTimeMillis()
+                + NR_TELEPORT_RETRY_DELAY_MS;
+        log.info("Near-Reality home teleport result={} reason={}", result, reason);
+        return result.isSuccess();
+    }
+
+    public void requestDeathRecovery() {
+        deathLocation = Rs2Player.getWorldLocation();
+        deathDetectedAt = System.currentTimeMillis();
+        deathRecoveryPrepared = false;
+        deathRecoveryRequested = true;
+        Microbot.status = "Slayer: waiting for League respawn";
+        SlayerPlugin.setState(SlayerState.RECOVERING_FROM_DEATH);
+    }
+
+    private void handleRecoveringFromDeathState() {
+        if (!deathRecoveryPrepared) {
+            deactivateProfilePrayer();
+            resetTravelData();
+            resetHomeRejuvenationState();
+            // League deaths retain equipment and inventory. Preserve the
+            // completed setup so task detection only banks when supplies are
+            // actually low.
+            initialSetupDone = true;
+            deathRecoveryPrepared = true;
+            log.info("Death recovery prepared; deathLocation={}",
+                    deathLocation);
+        }
+
+        SlayerPlugin.setCurrentLocation(
+                "Waiting for League Home respawn");
+
+        long elapsed =
+                System.currentTimeMillis() - deathDetectedAt;
+        int hitpoints =
+                Rs2Player.getBoostedSkillLevel(Skill.HITPOINTS);
+        if (elapsed < DEATH_RESPAWN_GRACE_MS
+                || hitpoints <= 0) {
+            return;
+        }
+
+        if (!isNearRealityHome()) {
+            if (elapsed < DEATH_HOME_TELEPORT_DELAY_MS) {
+                return;
+            }
+            teleportToNearRealityHome("League death recovery");
+            return;
+        }
+
+        SlayerState resumeState;
+        if (Rs2Slayer.hasSlayerTask()) {
+            resumeState = SlayerState.DETECTING_TASK;
+        } else if (config.getNewTask()) {
+            resumeState = SlayerState.GETTING_TASK;
+        } else {
+            resumeState = SlayerState.IDLE;
+        }
+
+        log.info("League Home respawn confirmed after {} ms; "
+                        + "restoring at the pool before {}",
+                elapsed, resumeState);
+        resetDeathRecoveryState();
+        beginHomeRejuvenation(
+                resumeState,
+                "Death recovery: restoring prayer at the League Home "
+                        + "Pool of Rejuvenation before transitioning");
+    }
+
+    private void beginHomeRejuvenationAfterTask() {
+        beginHomeRejuvenation(
+                config.getNewTask()
+                        ? SlayerState.GETTING_TASK
+                        : SlayerState.IDLE,
+                "Task complete, restoring prayer at the League Home "
+                        + "Pool of Rejuvenation before transitioning");
+    }
+
+    private void beginHomeRejuvenation(
+            SlayerState nextState, String reason) {
+        suspendCombatAutomationForTransition();
+        resetHomeRejuvenationState();
+        stateAfterHomePool = nextState;
+        log.info("{} to {}", reason, stateAfterHomePool);
+        SlayerPlugin.setState(SlayerState.RESTORING_AT_HOME);
+    }
+
+    private void handleRestoringAtHomeState() {
+        SlayerPlugin.setCurrentLocation(
+                "League Home - Pool of Rejuvenation");
+        deactivateProfilePrayer();
+
+        if (!isNearRealityHome()) {
+            teleportToNearRealityHome("post-task prayer restoration");
+            return;
+        }
+
+        if (Rs2Bank.isOpen()) {
+            Rs2Bank.closeBank();
+            sleepUntil(() -> !Rs2Bank.isOpen(), 2_000);
+            return;
+        }
+
+        if (homePoolInteractionComplete) {
+            finishHomeRejuvenation();
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        if (now < nextNrHomePoolAttemptAt) {
+            return;
+        }
+        nextNrHomePoolAttemptAt =
+                now + NR_HOME_POOL_RETRY_DELAY_MS;
+
+        Rs2TileObjectModel pool =
+                Microbot.getRs2TileObjectCache().query()
+                        .fromWorldView()
+                        .withName("Pool of Rejuvenation")
+                        .within(NR_HOME_REJUVENATION_POOL, 1)
+                        .nearestOnClientThread();
+        if (pool == null) {
+            pool = Microbot.getRs2TileObjectCache().query()
+                    .fromWorldView()
+                    .withIds(REJUVENATION_POOL_IDS)
+                    .within(NR_HOME_REJUVENATION_POOL, 2)
+                    .nearestOnClientThread();
+        }
+        if (pool == null) {
+            pool = Microbot.getRs2TileObjectCache().query()
+                    .fromWorldView()
+                    .withName("Pool of Rejuvenation")
+                    .nearestOnClientThread();
+        }
+
+        if (pool == null) {
+            if (now >= nextNrHomePoolWarningAt) {
+                log.warn("Pool of Rejuvenation was not visible at {} "
+                                + "during Home restoration; waiting for "
+                                + "the scene",
+                        NR_HOME_REJUVENATION_POOL);
+                nextNrHomePoolWarningAt =
+                        now + NR_HOME_POOL_WARNING_DELAY_MS;
+            }
+            return;
+        }
+
+        int prayerBefore =
+                Rs2Player.getBoostedSkillLevel(Skill.PRAYER);
+        log.info("Using Pool of Rejuvenation at {} "
+                        + "(prayer before={})",
+                pool.getWorldLocation(), prayerBefore);
+        if (!pool.click("Drink")) {
+            log.warn("Could not interact with Pool of Rejuvenation "
+                    + "at {}; retrying", pool.getWorldLocation());
+            return;
+        }
+
+        boolean prayerRestored =
+                sleepUntil(this::isFullPrayer, 5_000);
+        if (!prayerRestored) {
+            log.warn("Pool interaction did not restore prayer to full; "
+                    + "retrying");
+            return;
+        }
+
+        homePoolInteractionComplete = true;
+        log.info("Prayer restored at the League Home pool");
+        finishHomeRejuvenation();
+    }
+
+    private void finishHomeRejuvenation() {
+        SlayerState nextState = stateAfterHomePool;
+        resetHomeRejuvenationState();
+        log.info("Home rejuvenation complete, transitioning to {}",
+                nextState);
+        SlayerPlugin.setState(nextState);
+    }
+
+    private void resetHomeRejuvenationState() {
+        homePoolInteractionComplete = false;
+        nextNrHomePoolAttemptAt = 0L;
+        nextNrHomePoolWarningAt = 0L;
+    }
+
+    private void resetDeathRecoveryState() {
+        deathRecoveryRequested = false;
+        deathRecoveryPrepared = false;
+        deathDetectedAt = 0L;
+        deathLocation = null;
+    }
+
+    /**
+     * Opens a bank that is already loaded in the Near-Reality Home scene. The
+     * normal OSRS bank catalog routes to the Edgeville bank coordinate, whose
+     * collision does not match this server's Home layout. Prefer the live
+     * banker NPC and invoke its action directly so the server handles the
+     * short approach without the web walker.
+     */
+    private boolean openNearRealityHomeBank() {
+        long now = System.currentTimeMillis();
+        if (now < nextNrHomeBankAttemptAt) {
+            return false;
+        }
+        nextNrHomeBankAttemptAt = now + NR_HOME_BANK_RETRY_DELAY_MS;
+
+        Rs2NpcModel banker = Microbot.getRs2NpcCache().query()
+                .withNames("Banker", "Bank clerk", "Bank assistant")
+                .nearestOnClientThread();
+
+        if (banker != null) {
+            log.info("Opening Near-Reality Home bank through {} at {}",
+                    banker.getName(), banker.getWorldLocation());
+            if (banker.click("Bank")) {
+                if (sleepUntil(Rs2Bank::isOpen, 8_000)) {
+                    return true;
+                }
+                log.warn("Home banker interaction did not open the bank; retrying locally");
+            }
+            return false;
+        }
+
+        Rs2TileObjectModel bankObject = Microbot.getRs2TileObjectCache().query()
+                .withNames("Bank booth", "Bank chest", "Bank")
+                .nearestOnClientThread();
+        if (bankObject != null) {
+            log.info("Opening Near-Reality Home bank through {} at {}",
+                    bankObject.getName(), bankObject.getWorldLocation());
+            if (bankObject.click("Bank")) {
+                if (sleepUntil(Rs2Bank::isOpen, 8_000)) {
+                    return true;
+                }
+                log.warn("Home bank-object interaction did not open the bank; retrying locally");
+            }
+            return false;
+        }
+
+        if (now >= nextNrHomeBankWarningAt) {
+            log.warn("No banker or bank object is currently visible at Near-Reality Home; "
+                    + "waiting for the scene instead of using the OSRS bank walker");
+            nextNrHomeBankWarningAt = now + NR_HOME_BANK_WARNING_DELAY_MS;
+        }
+        return false;
     }
 
     private void handleSlayerDialogue() {
@@ -479,7 +1291,7 @@ public class SlayerScript extends Script {
         }
 
         // Check if we still have a task (skip might have completed)
-        String currentTask = Rs2Slayer.getSlayerTask();
+        String currentTask = getCurrentTaskName();
         if (!Rs2Slayer.hasSlayerTask()) {
             log.info("Task '{}' skipped successfully, transitioning to GETTING_TASK", taskBeingSkipped);
             resetSkipState();
@@ -520,43 +1332,27 @@ public class SlayerScript extends Script {
         if (slayerPoints < SKIP_TASK_COST || slayerPoints < config.minPointsToSkip()) {
             log.error("CANNOT SKIP TASK - Not enough slayer points! Have: {}, Need: {}, Min reserve: {}",
                     slayerPoints, SKIP_TASK_COST, config.minPointsToSkip());
-            log.error("Task '{}' is on skip list but cannot be skipped. Stopping plugin and logging out.", taskBeingSkipped);
-            Microbot.showMessage("Cannot skip task '" + taskBeingSkipped + "' - insufficient slayer points. Logging out.");
+            log.warn("Task '{}' cannot be skipped with the available "
+                    + "points; proceeding with the task",
+                    taskBeingSkipped);
             resetSkipState();
-            stopAndLogout();
+            SlayerPlugin.setState(SlayerState.DETECTING_TASK);
             return;
         }
 
         SlayerMaster master = config.slayerMaster();
-        WorldPoint masterLocation = master.getLocation();
-        SlayerPlugin.setCurrentLocation(master.getName() + " (Skipping)");
-
-        // Check if we're close to the master
-        WorldPoint playerLocation = Rs2Player.getWorldLocation();
-        if (playerLocation == null) {
+        Rs2NpcModel masterNpc = reachSlayerMaster(master, "Skipping");
+        if (masterNpc == null) {
             return;
         }
 
-        int distance = playerLocation.distanceTo(masterLocation);
-
-        if (distance <= 5) {
-            // We're at the master, interact to open rewards
-            var masterNpc = Microbot.getRs2NpcCache().query().withName(master.getName()).nearestOnClientThread();
-            if (masterNpc != null) {
-                if (masterNpc.click("Rewards")) {
-                    log.info("Opening rewards menu to skip task (attempt {})", skipAttemptCounter + 1);
-                    sleepUntil(() -> Rs2Dialogue.isInDialogue() || Rs2Widget.isWidgetVisible(SLAYER_REWARDS_GROUP_ID, 0), 3000);
-                }
-            } else {
-                log.warn("Could not find slayer master: {}", master.getName());
-                skipAttemptCounter++;
-            }
+        if (masterNpc.click("Rewards")) {
+            log.info("Opening rewards menu to skip task (attempt {})", skipAttemptCounter + 1);
+            sleepUntil(() -> Rs2Dialogue.isInDialogue()
+                    || Rs2Widget.isWidgetVisible(SLAYER_REWARDS_GROUP_ID, 0), 3_000);
         } else {
-            // Walk to the master
-            if (!Rs2Player.isMoving()) {
-                log.info("Walking to slayer master to skip task: {}", master.getName());
-                Rs2Walker.walkTo(masterLocation);
-            }
+            log.warn("Rewards interaction was not available on Slayer master: {}", master.getName());
+            skipAttemptCounter++;
         }
     }
 
@@ -928,12 +1724,7 @@ public class SlayerScript extends Script {
             return false;
         }
 
-        // Parse skip list and check if task is in it
-        String taskLower = taskName.toLowerCase().trim();
-        return Arrays.stream(skipList.split(","))
-                .map(String::trim)
-                .map(String::toLowerCase)
-                .anyMatch(skipTask -> taskLower.contains(skipTask) || skipTask.contains(taskLower));
+        return isTaskInConfiguredList(skipList, taskName);
     }
 
     /**
@@ -950,12 +1741,7 @@ public class SlayerScript extends Script {
             return false;
         }
 
-        // Just check if task is in the skip list, don't check points
-        String taskLower = taskName.toLowerCase().trim();
-        return Arrays.stream(skipList.split(","))
-                .map(String::trim)
-                .map(String::toLowerCase)
-                .anyMatch(skipTask -> taskLower.contains(skipTask) || skipTask.contains(taskLower));
+        return isTaskInConfiguredList(skipList, taskName);
     }
 
     // ==================== Block Task Methods ====================
@@ -969,7 +1755,7 @@ public class SlayerScript extends Script {
         }
 
         // Check if we still have a task (block might have completed)
-        String currentTask = Rs2Slayer.getSlayerTask();
+        String currentTask = getCurrentTaskName();
         if (!Rs2Slayer.hasSlayerTask()) {
             log.info("Task '{}' blocked successfully, transitioning to GETTING_TASK", taskBeingBlocked);
             resetBlockState();
@@ -1025,9 +1811,11 @@ public class SlayerScript extends Script {
                 SlayerPlugin.setState(SlayerState.SKIPPING_TASK);
             } else if (isTaskOnSkipList(currentTask)) {
                 // On skip list but can't afford skip either
-                log.error("Task '{}' cannot be blocked or skipped - insufficient points!", currentTask);
-                Microbot.showMessage("Cannot block/skip task '" + currentTask + "' - insufficient slayer points. Logging out.");
-                stopAndLogout();
+                log.warn("Task '{}' cannot be blocked or skipped with "
+                        + "the available points; proceeding with the task",
+                        currentTask);
+                SlayerPlugin.setState(
+                        SlayerState.DETECTING_TASK);
             } else {
                 // Not on skip list, just do the task
                 SlayerPlugin.setState(SlayerState.DETECTING_TASK);
@@ -1036,35 +1824,18 @@ public class SlayerScript extends Script {
         }
 
         SlayerMaster master = config.slayerMaster();
-        WorldPoint masterLocation = master.getLocation();
-        SlayerPlugin.setCurrentLocation(master.getName() + " (Blocking)");
-
-        // Check if we're close to the master
-        WorldPoint playerLocation = Rs2Player.getWorldLocation();
-        if (playerLocation == null) {
+        Rs2NpcModel masterNpc = reachSlayerMaster(master, "Blocking");
+        if (masterNpc == null) {
             return;
         }
 
-        int distance = playerLocation.distanceTo(masterLocation);
-
-        if (distance <= 5) {
-            // We're at the master, interact to open rewards
-            var masterNpc = Microbot.getRs2NpcCache().query().withName(master.getName()).nearestOnClientThread();
-            if (masterNpc != null) {
-                if (masterNpc.click("Rewards")) {
-                    log.info("Opening rewards menu to block task (attempt {})", blockAttemptCounter + 1);
-                    sleepUntil(() -> Rs2Dialogue.isInDialogue() || Rs2Widget.isWidgetVisible(SLAYER_REWARDS_GROUP_ID, 0), 3000);
-                }
-            } else {
-                log.warn("Could not find slayer master: {}", master.getName());
-                blockAttemptCounter++;
-            }
+        if (masterNpc.click("Rewards")) {
+            log.info("Opening rewards menu to block task (attempt {})", blockAttemptCounter + 1);
+            sleepUntil(() -> Rs2Dialogue.isInDialogue()
+                    || Rs2Widget.isWidgetVisible(SLAYER_REWARDS_GROUP_ID, 0), 3_000);
         } else {
-            // Walk to the master
-            if (!Rs2Player.isMoving()) {
-                log.info("Walking to slayer master to block task: {}", master.getName());
-                Rs2Walker.walkTo(masterLocation);
-            }
+            log.warn("Rewards interaction was not available on Slayer master: {}", master.getName());
+            blockAttemptCounter++;
         }
     }
 
@@ -1174,12 +1945,7 @@ public class SlayerScript extends Script {
             return false;
         }
 
-        // Parse block list and check if task is in it
-        String taskLower = taskName.toLowerCase().trim();
-        return Arrays.stream(blockList.split(","))
-                .map(String::trim)
-                .map(String::toLowerCase)
-                .anyMatch(blockTask -> taskLower.contains(blockTask) || blockTask.contains(taskLower));
+        return isTaskInConfiguredList(blockList, taskName);
     }
 
     /**
@@ -1196,15 +1962,11 @@ public class SlayerScript extends Script {
             return false;
         }
 
-        // Just check if task is in the block list, don't check points
-        String taskLower = taskName.toLowerCase().trim();
-        return Arrays.stream(blockList.split(","))
-                .map(String::trim)
-                .map(String::toLowerCase)
-                .anyMatch(blockTask -> taskLower.contains(blockTask) || blockTask.contains(taskLower));
+        return isTaskInConfiguredList(blockList, taskName);
     }
 
-    private void handleDetectingTaskState(boolean hasTask) {
+    private void handleDetectingTaskState(
+            boolean hasTask, String taskName) {
         // Dismiss any open dialogue first (e.g., residual slayer master dialogue)
         if (Rs2Dialogue.isInDialogue()) {
             if (Rs2Dialogue.hasContinue()) {
@@ -1224,8 +1986,6 @@ public class SlayerScript extends Script {
             resetTravelData();
             return;
         }
-
-        String taskName = Rs2Slayer.getSlayerTask();
 
         // Look up JSON profile first (preferred)
         activeJsonProfile = profileManager.findProfile(taskName);
@@ -1251,8 +2011,59 @@ public class SlayerScript extends Script {
 
         // Get task location
         if (taskDestination == null) {
+            // Canifis residents transform into Werewolves when attacked. The
+            // generic NPC catalog only exposes already-transformed Werewolves
+            // in God Wars, so use the Near-Reality Canifis teleport and target
+            // every attackable resident form as well as the transformed NPC.
+            if (config.useNearRealityTeleports()
+                    && isWerewolfTask(taskName)) {
+                taskDestination = NR_CANIFIS_WEREWOLF_DESTINATION;
+                taskLocationName = NR_CANIFIS_WEREWOLF_LOCATION;
+                Rs2Slayer.slayerTaskMonsterTarget = "Werewolf";
+                SlayerPlugin.setCurrentLocation(taskLocationName);
+                log.info("Using Near-Reality Werewolves route: {} at {}",
+                        taskLocationName, taskDestination);
+            }
+
+            // Near-Reality's Asgarnian Ice Dungeon teleport is the reliable
+            // route for Hobgoblins on this server.
+            if (taskDestination == null
+                    && config.useNearRealityTeleports()
+                    && taskName.equalsIgnoreCase(
+                            Task.HOBGOBLINS.getName())) {
+                taskDestination = NR_HOBGOBLIN_DESTINATION;
+                taskLocationName = NR_HOBGOBLIN_LOCATION;
+                Rs2Slayer.slayerTaskMonsterTarget = "Hobgoblin";
+                SlayerPlugin.setCurrentLocation(taskLocationName);
+                log.info("Using Near-Reality Hobgoblin route: {} at {}",
+                        taskLocationName, taskDestination);
+            }
+
+            // Prefer a known Catacombs room when the task has no explicit
+            // location profile. This avoids generic nearest-NPC results such
+            // as Hill Giants resolving to Cyclops in the Warriors' Guild.
+            if (taskDestination == null
+                    && !isUsingCannon
+                    && (activeJsonProfile == null
+                        || !activeJsonProfile.hasLocation())) {
+                SlayerLocation preferredCatacombs =
+                        getPreferredCatacombsLocation(taskName);
+                if (preferredCatacombs != null) {
+                    taskDestination =
+                            preferredCatacombs.getWorldPoint();
+                    taskLocationName =
+                            preferredCatacombs.getDisplayName();
+                    SlayerPlugin.setCurrentLocation(taskLocationName);
+                    log.info("Using preferred Catacombs route for {}: "
+                                    + "{} at {}",
+                            taskName, taskLocationName, taskDestination);
+                }
+            }
+
             // Priority 1: If using cannon and profile has cannonLocation, use that
-            if (isUsingCannon && activeJsonProfile != null && activeJsonProfile.hasCannonLocation()) {
+            if (taskDestination == null && isUsingCannon
+                    && activeJsonProfile != null
+                    && activeJsonProfile.hasCannonLocation()) {
                 SlayerLocation cannonLocation = SlayerLocation.fromName(activeJsonProfile.getCannonLocation());
                 if (cannonLocation != null) {
                     taskDestination = cannonLocation.getWorldPoint();
@@ -1295,7 +2106,8 @@ public class SlayerScript extends Script {
 
             // Priority 4: Fall back to auto-selected task location
             if (taskDestination == null) {
-                MonsterLocation monsterLocation = Rs2Slayer.getSlayerTaskLocation(3, true);
+                MonsterLocation monsterLocation =
+                        findTaskLocation(taskName, 3, true);
                 if (monsterLocation != null) {
                     taskDestination = monsterLocation.getBestClusterCenter();
                     taskLocationName = monsterLocation.getLocationName();
@@ -1308,8 +2120,9 @@ public class SlayerScript extends Script {
             }
         }
 
-        // Check if we need to bank first (initial setup or low supplies)
-        if (config.enableAutoBanking() && getActiveInventorySetup() != null) {
+        // Check if we need to bank first. A missing named setup now uses the
+        // setup-free supply fallback instead of disabling banking.
+        if (config.enableAutoBanking()) {
             if (!initialSetupDone || needsBanking()) {
                 log.info("Banking required, transitioning to BANKING");
                 SlayerPlugin.setState(SlayerState.BANKING);
@@ -1327,6 +2140,13 @@ public class SlayerScript extends Script {
     }
 
     private void handleBankingState() {
+        // Banking takes us away from the task location. A previous successful
+        // task teleport leaves nrTaskTeleportFinished set, so reset only the
+        // outbound task-teleport state here. Otherwise a mid-task restock at
+        // Home skips the Near-Reality dungeon teleport and asks the web walker
+        // to route directly from Home to an instanced underground coordinate.
+        resetNearRealityTaskTeleportState();
+
         // Dismiss any open dialogue first (e.g., residual slayer master dialogue)
         if (Rs2Dialogue.isInDialogue()) {
             if (Rs2Dialogue.hasContinue()) {
@@ -1358,23 +2178,20 @@ public class SlayerScript extends Script {
             cannonFired = false;
         }
 
-        // Get the active inventory setup (cannon or regular)
-        var activeSetup = getActiveInventorySetup();
-        if (activeSetup == null) {
-            log.warn("No inventory setup configured, skipping banking");
-            if (config.enableAutoTravel()) {
-                SlayerPlugin.setState(SlayerState.TRAVELING);
-            } else {
-                SlayerPlugin.setState(SlayerState.DETECTING_TASK);
-            }
-            return;
-        }
-
-        // If bank is not open, walk to bank and open it
+        // If bank is not open, use the Near-Reality Home scene directly. The
+        // stock bank walker targets OSRS Edgeville geometry and can oscillate
+        // around the custom Home layout.
         if (!Rs2Bank.isOpen()) {
             if (!Rs2Player.isMoving()) {
-                // Try to open bank if we're near one
-                if (Rs2Bank.openBank()) {
+                if (config.useNearRealityTeleports() && !isNearRealityHome()) {
+                    if (System.currentTimeMillis() >= nextNrHomeTeleportAttemptAt) {
+                        nrBankHomeTeleportAttempts++;
+                        teleportToNearRealityHome("Slayer banking");
+                    }
+                } else if (config.useNearRealityTeleports()) {
+                    nrBankHomeTeleportAttempts = 0;
+                    openNearRealityHomeBank();
+                } else if (Rs2Bank.openBank()) {
                     sleepUntil(Rs2Bank::isOpen, 3000);
                 } else {
                     log.info("Walking to nearest bank");
@@ -1383,6 +2200,22 @@ public class SlayerScript extends Script {
             }
             return;
         }
+        nrBankHomeTeleportAttempts = 0;
+        nextNrHomeBankAttemptAt = 0L;
+        nextNrHomeBankWarningAt = 0L;
+
+        // Get the active inventory setup (cannon or regular). When the profile
+        // names a setup that does not exist, retain current equipment and use
+        // a general supply loadout instead.
+        var activeSetup = getActiveInventorySetup();
+        if (activeSetup == null) {
+            setupFreeBankingActive = true;
+            handleSetupFreeBanking();
+            return;
+        }
+        setupFreeBankingActive = false;
+        ignoreFallbackPrayerThreshold = false;
+        ignoreFallbackFoodThreshold = false;
 
         // Bank is open, load inventory setup
         log.info("Loading inventory setup: {} (cannon: {})", activeSetup.getName(), isUsingCannon);
@@ -1391,9 +2224,20 @@ public class SlayerScript extends Script {
         // Check if already matching
         if (inventorySetup.doesEquipmentMatch() && inventorySetup.doesInventoryMatch()) {
             log.info("Inventory setup matches");
+            if (!ensureEquippedTaskRequirements()
+                    || !ensureFallbackMeleeWeapon(false)
+                    || !ensureCombatWeaponPresent()) {
+                return;
+            }
+            inventorySetup.loadInventory();
+            if (!ensureCarriedTaskRequirements()
+                    || !ensureSuperAntifireSupply()) {
+                return;
+            }
             withdrawFinishingItems();
-            Rs2Bank.closeBank();
-            sleepUntil(() -> !Rs2Bank.isOpen(), 2000);
+            if (!closeBankForTravel("Inventory Setup banking")) {
+                return;
+            }
             initialSetupDone = true;
 
             // Check if we need to swap spellbook based on inventory setup
@@ -1410,13 +2254,25 @@ public class SlayerScript extends Script {
 
         // Load equipment and inventory
         boolean equipmentLoaded = inventorySetup.loadEquipment();
+        if (!equipmentLoaded
+                || !ensureEquippedTaskRequirements()
+                || !ensureFallbackMeleeWeapon(false)
+                || !ensureCombatWeaponPresent()) {
+            log.warn("Failed to load required task equipment");
+            return;
+        }
         boolean inventoryLoaded = inventorySetup.loadInventory();
 
         if (equipmentLoaded && inventoryLoaded) {
+            if (!ensureCarriedTaskRequirements()
+                    || !ensureSuperAntifireSupply()) {
+                return;
+            }
             log.info("Inventory setup loaded successfully");
             withdrawFinishingItems();
-            Rs2Bank.closeBank();
-            sleepUntil(() -> !Rs2Bank.isOpen(), 2000);
+            if (!closeBankForTravel("Inventory Setup banking")) {
+                return;
+            }
             initialSetupDone = true;
 
             // Check if we need to swap spellbook based on inventory setup
@@ -1430,6 +2286,633 @@ public class SlayerScript extends Script {
             }
         } else {
             log.warn("Failed to load inventory setup completely");
+        }
+    }
+
+    /**
+     * Supply-only banking for tasks whose configured Inventory Setup is
+     * missing. Depositing the inventory does not touch equipped items; only a
+     * task requirement or configured fallback weapon replaces current gear.
+     */
+    private void handleSetupFreeBanking() {
+        log.info("Using setup-free banking; retaining unrelated equipped "
+                + "gear and restocking task items/supplies");
+
+        if (!Rs2Bank.depositAll()) {
+            warnFallbackBanking(
+                    "Could not deposit inventory for setup-free banking");
+            return;
+        }
+
+        if (!ensureEquippedTaskRequirements()
+                || !ensureFallbackMeleeWeapon(true)
+                || !ensureCombatWeaponPresent()) {
+            return;
+        }
+
+        // Equipping a replacement moves the old gear into the inventory.
+        // Deposit those displaced pieces before loading task items/supplies.
+        if (!Rs2Bank.depositAll()) {
+            warnFallbackBanking(
+                    "Could not deposit displaced gear for setup-free banking");
+            return;
+        }
+
+        if (!ensureCarriedTaskRequirements()
+                || !ensureSuperAntifireSupply()) {
+            return;
+        }
+
+        withdrawFallbackPrayerRestore();
+        withdrawFinishingItems();
+
+        int configuredAmount = Math.max(
+                config.fallbackFoodAmount(), config.foodThreshold());
+        int targetFood = Math.max(1, Math.min(
+                MAX_FALLBACK_FOOD_AMOUNT, configuredAmount));
+        int withdrawnFood = withdrawFallbackFood(targetFood);
+        int minimumFood = Math.max(1, Math.min(
+                targetFood, config.foodThreshold()));
+
+        if (withdrawnFood <= 0) {
+            warnFallbackBanking(
+                    "No supported food found in the bank. Add Swordfish, "
+                    + "Monkfish, Karambwan, Shark, or better food.");
+            return;
+        }
+
+        ignoreFallbackFoodThreshold = withdrawnFood < minimumFood;
+        if (ignoreFallbackFoodThreshold) {
+            log.warn("Only withdrew {} food (configured threshold {}); "
+                    + "continuing until that food is consumed",
+                    withdrawnFood, config.foodThreshold());
+        }
+
+        log.info("Setup-free banking supplies ready: food={}, "
+                        + "prayerRestoreDoses={}; closing bank",
+                withdrawnFood, getPrayerPotionDoses());
+        if (!closeBankForTravel("Setup-free banking")) {
+            return;
+        }
+        initialSetupDone = true;
+
+        if (config.enableAutoTravel()) {
+            log.info("Setup-free banking complete; transitioning to TRAVELING");
+            SlayerPlugin.setState(SlayerState.TRAVELING);
+        } else {
+            SlayerPlugin.setState(SlayerState.DETECTING_TASK);
+        }
+    }
+
+    private boolean closeBankForTravel(String context) {
+        if (!Rs2Bank.isOpen()) {
+            return true;
+        }
+
+        Rs2Bank.closeBank();
+        if (!sleepUntil(() -> !Rs2Bank.isOpen(), 2_000)) {
+            log.warn("{} close button did not dismiss the bank; "
+                    + "retrying with Escape", context);
+            Rs2Keyboard.keyPress(KeyEvent.VK_ESCAPE);
+            sleepUntil(() -> !Rs2Bank.isOpen(), 2_000);
+        }
+
+        if (Rs2Bank.isOpen()) {
+            log.warn("{} is ready but the bank interface is still open; "
+                    + "remaining safely at the bank and retrying", context);
+            return false;
+        }
+        return true;
+    }
+
+    private boolean ensureEquippedTaskRequirements() {
+        for (SlayerTaskEquipment.Requirement requirement
+                : getCurrentTaskEquipmentRequirements()) {
+            if (requirement.getPlacement()
+                    != SlayerTaskEquipment.Placement.EQUIPPED) {
+                continue;
+            }
+            if (!ensureEquippedAlternatives(
+                    requirement.getLabel(),
+                    requirement.getAlternatives())) {
+                warnTaskEquipment(
+                        requirement.getLabel(),
+                        requirement.describeAlternatives());
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean ensureCarriedTaskRequirements() {
+        for (SlayerTaskEquipment.Requirement requirement
+                : getCurrentTaskEquipmentRequirements()) {
+            if (requirement.getPlacement()
+                    != SlayerTaskEquipment.Placement.CARRIED) {
+                continue;
+            }
+            if (!ensureCarriedAlternatives(
+                    requirement.getLabel(),
+                    requirement.getAlternatives())) {
+                warnTaskEquipment(
+                        requirement.getLabel(),
+                        requirement.describeAlternatives());
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean ensureEquippedAlternatives(
+            String label,
+            List<String> alternatives) {
+        if (isWearingAny(alternatives)) {
+            return true;
+        }
+
+        for (String alternative : alternatives) {
+            Rs2ItemModel inventoryItem =
+                    Rs2Inventory.get(alternative, false);
+            if (inventoryItem == null) {
+                continue;
+            }
+
+            int itemId = inventoryItem.getId();
+            if (Rs2Inventory.wield(itemId)) {
+                sleepUntil(() -> Rs2Equipment.isWearing(itemId),
+                        3_000);
+            }
+            if (Rs2Equipment.isWearing(itemId)) {
+                log.info("Equipped {} for task requirement: {}",
+                        inventoryItem.getName(), label);
+                return true;
+            }
+        }
+
+        if (!Rs2Bank.isOpen()) {
+            return false;
+        }
+
+        for (String alternative : alternatives) {
+            Rs2ItemModel bankItem =
+                    Rs2Bank.getBankItem(
+                            alternative,
+                            isExactTaskItemName(alternative));
+            if (bankItem == null || bankItem.getQuantity() <= 0) {
+                continue;
+            }
+            if (!ensureFreeSlotForTaskItem(label)) {
+                return false;
+            }
+
+            int itemId = bankItem.getId();
+            if (Rs2Bank.withdrawAndEquip(itemId)) {
+                sleepUntil(() -> Rs2Equipment.isWearing(itemId),
+                        3_000);
+            }
+            if (Rs2Equipment.isWearing(itemId)) {
+                log.info("Withdrew and equipped {} for task "
+                                + "requirement: {}",
+                        bankItem.getName(), label);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean ensureCarriedAlternatives(
+            String label,
+            List<String> alternatives) {
+        if (isCarryingAny(alternatives)) {
+            return true;
+        }
+        if (!Rs2Bank.isOpen()) {
+            return false;
+        }
+
+        for (String alternative : alternatives) {
+            Rs2ItemModel bankItem =
+                    Rs2Bank.getBankItem(
+                            alternative,
+                            isExactTaskItemName(alternative));
+            if (bankItem == null || bankItem.getQuantity() <= 0) {
+                continue;
+            }
+            if (!ensureFreeSlotForTaskItem(label)) {
+                return false;
+            }
+
+            int itemId = bankItem.getId();
+            if (Rs2Bank.withdrawOne(itemId)) {
+                sleepUntil(() -> Rs2Inventory.hasItem(itemId),
+                        3_000);
+            }
+            if (Rs2Inventory.hasItem(itemId)) {
+                log.info("Withdrew {} for carried task requirement: {}",
+                        bankItem.getName(), label);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean ensureFallbackMeleeWeapon(boolean forceConfiguredWeapon) {
+        String taskName = getCurrentTaskName();
+        if (SlayerTaskEquipment.hasSpecificWeaponRequirement(taskName)
+                || !isMeleeTaskProfile()) {
+            return true;
+        }
+
+        String configuredWeapon = config.fallbackMeleeWeapon();
+        if (configuredWeapon == null
+                || configuredWeapon.trim().isEmpty()) {
+            return true;
+        }
+        configuredWeapon = configuredWeapon.trim();
+
+        if (!forceConfiguredWeapon
+                && Rs2Equipment.get(
+                        EquipmentInventorySlot.WEAPON) != null) {
+            return true;
+        }
+        if (Rs2Equipment.isWearing(configuredWeapon)) {
+            return true;
+        }
+
+        boolean equipped = ensureEquippedAlternatives(
+                "fallback melee weapon",
+                Arrays.asList(configuredWeapon));
+        if (!equipped) {
+            warnTaskEquipment(
+                    "fallback melee weapon", configuredWeapon);
+        }
+        return equipped;
+    }
+
+    private boolean ensureCombatWeaponPresent() {
+        if (Rs2Equipment.get(EquipmentInventorySlot.WEAPON) != null) {
+            return true;
+        }
+
+        warnTaskEquipment(
+                "combat weapon",
+                isMeleeTaskProfile()
+                        ? config.fallbackMeleeWeapon()
+                        : "a one-handed weapon compatible with the "
+                                + "task's Inventory Setup");
+        return false;
+    }
+
+    private boolean ensureSuperAntifireSupply() {
+        if (activeJsonProfile == null
+                || !activeJsonProfile.isSuperAntifire()
+                || hasSuperAntifirePotion()
+                || hasDragonfireProtectionShield()
+                || Microbot.getVarbitValue(
+                        SUPER_ANTIFIRE_VARBIT) > 0
+                || Microbot.getVarbitValue(
+                        ANTIFIRE_VARBIT) > 0) {
+            return true;
+        }
+
+        for (String potionName
+                : FALLBACK_SUPER_ANTIFIRE_PRIORITY) {
+            Rs2ItemModel bankPotion =
+                    Rs2Bank.getBankItem(potionName, true);
+            if (bankPotion == null
+                    || bankPotion.getQuantity() <= 0) {
+                continue;
+            }
+            if (!ensureFreeSlotForTaskItem(
+                    "super antifire potion")) {
+                return false;
+            }
+
+            int itemId = bankPotion.getId();
+            if (Rs2Bank.withdrawOne(itemId)) {
+                sleepUntil(() -> Rs2Inventory.hasItem(itemId),
+                        3_000);
+            }
+            if (Rs2Inventory.hasItem(itemId)) {
+                log.info("Withdrew {} for dragon protection",
+                        bankPotion.getName());
+                return true;
+            }
+        }
+
+        warnTaskEquipment(
+                "super antifire potion",
+                String.join(", ",
+                        FALLBACK_SUPER_ANTIFIRE_PRIORITY));
+        return false;
+    }
+
+    private boolean shouldUsePotionDragonProtection() {
+        if (activeJsonProfile == null
+                || !activeJsonProfile.isSuperAntifire()) {
+            return false;
+        }
+        if (hasSuperAntifirePotion()
+                || Microbot.getVarbitValue(
+                        SUPER_ANTIFIRE_VARBIT) > 0
+                || Microbot.getVarbitValue(
+                        ANTIFIRE_VARBIT) > 0) {
+            return true;
+        }
+        if (!Rs2Bank.isOpen()) {
+            return false;
+        }
+
+        return FALLBACK_SUPER_ANTIFIRE_PRIORITY.stream()
+                .map(potionName ->
+                        Rs2Bank.getBankItem(potionName, true))
+                .anyMatch(bankPotion ->
+                        bankPotion != null
+                                && bankPotion.getQuantity() > 0);
+    }
+
+    private boolean hasDragonfireProtectionShield() {
+        return Rs2Equipment.isWearing("Dragonfire shield")
+                || Rs2Equipment.isWearing("Anti-dragon shield");
+    }
+
+    private boolean hasSuperAntifirePotion() {
+        return Rs2Inventory.get(item ->
+                item != null
+                        && item.getName() != null
+                        && item.getName().toLowerCase()
+                                .contains("super antifire"))
+                != null;
+    }
+
+    private boolean isMeleeTaskProfile() {
+        return activeJsonProfile == null
+                || !activeJsonProfile.hasStyle()
+                || activeJsonProfile.getParsedStyle()
+                        == SlayerCombatStyle.MELEE;
+    }
+
+    private boolean ensureFreeSlotForTaskItem(String label) {
+        if (Rs2Inventory.emptySlotCount() > 0) {
+            return true;
+        }
+
+        Rs2ItemModel food = Rs2Inventory.getInventoryFood()
+                .stream()
+                .findFirst()
+                .orElse(null);
+        if (food == null) {
+            warnTaskEquipment(
+                    label,
+                    "a free inventory slot (the current setup is full)");
+            return false;
+        }
+
+        int foodId = food.getId();
+        if (!Rs2Bank.depositOne(foodId)) {
+            return false;
+        }
+        sleepUntil(() -> Rs2Inventory.emptySlotCount() > 0,
+                2_000);
+        return Rs2Inventory.emptySlotCount() > 0;
+    }
+
+    private boolean isWearingAny(List<String> alternatives) {
+        return alternatives.stream()
+                .anyMatch(Rs2Equipment::isWearing);
+    }
+
+    private boolean isCarryingAny(List<String> alternatives) {
+        return alternatives.stream().anyMatch(alternative ->
+                Rs2Equipment.isWearing(alternative)
+                        || Rs2Inventory.hasItem(
+                                alternative,
+                                isExactTaskItemName(alternative)));
+    }
+
+    private boolean isExactTaskItemName(String itemName) {
+        return "Fungicide".equalsIgnoreCase(itemName);
+    }
+
+    private SlayerTaskEquipment.Requirement
+            findMissingTaskRequirement() {
+        for (SlayerTaskEquipment.Requirement requirement
+                : getCurrentTaskEquipmentRequirements()) {
+            boolean present = requirement.getPlacement()
+                    == SlayerTaskEquipment.Placement.EQUIPPED
+                    ? isWearingAny(requirement.getAlternatives())
+                    : isCarryingAny(requirement.getAlternatives());
+            if (!present) {
+                return requirement;
+            }
+        }
+        return null;
+    }
+
+    private List<SlayerTaskEquipment.Requirement>
+            getCurrentTaskEquipmentRequirements() {
+        return SlayerTaskEquipment.forTask(getCurrentTaskName())
+                .stream()
+                .filter(requirement ->
+                        !"dragonfire shield".equals(
+                                requirement.getLabel())
+                        || !shouldUsePotionDragonProtection())
+                .collect(Collectors.toList());
+    }
+
+    private boolean isMissingSetupFreeWeapon() {
+        if (!setupFreeBankingActive
+                || SlayerTaskEquipment.hasSpecificWeaponRequirement(
+                        getCurrentTaskName())
+                || !isMeleeTaskProfile()) {
+            return false;
+        }
+
+        String configuredWeapon = config.fallbackMeleeWeapon();
+        return configuredWeapon != null
+                && !configuredWeapon.trim().isEmpty()
+                && !Rs2Equipment.isWearing(
+                        configuredWeapon.trim());
+    }
+
+    private void warnTaskEquipment(
+            String label,
+            String alternatives) {
+        long now = System.currentTimeMillis();
+        if (now < nextTaskEquipmentWarningAt) {
+            return;
+        }
+
+        nextTaskEquipmentWarningAt =
+                now + TASK_EQUIPMENT_WARNING_DELAY_MS;
+        log.warn("Missing required Slayer {}. Add one of [{}] to "
+                        + "the bank; remaining safely at the bank.",
+                label, alternatives);
+    }
+
+    private int withdrawFallbackFood(int targetAmount) {
+        int startingFood = Rs2Inventory.getInventoryFood().size();
+        int remaining = Math.max(0, targetAmount - startingFood);
+
+        for (String foodName : FALLBACK_FOOD_PRIORITY) {
+            if (remaining <= 0 || Rs2Inventory.emptySlotCount() <= 0) {
+                break;
+            }
+
+            Rs2ItemModel bankFood =
+                    Rs2Bank.getBankItem(foodName, true);
+            if (bankFood == null || bankFood.getQuantity() <= 0) {
+                continue;
+            }
+
+            int amount = Math.min(remaining,
+                    Math.min(bankFood.getQuantity(),
+                            Rs2Inventory.emptySlotCount()));
+            int before = Rs2Inventory.getInventoryFood().size();
+            if (amount > 0
+                    && withdrawBankAmount(foodName, amount)) {
+                sleepUntil(() ->
+                        Rs2Inventory.getInventoryFood().size() > before,
+                        3_000);
+                int after = Rs2Inventory.getInventoryFood().size();
+                int received = Math.max(0, after - before);
+                remaining -= received;
+                log.info("Withdrew {} x {} for setup-free banking",
+                        received, foodName);
+            }
+        }
+
+        return Rs2Inventory.getInventoryFood().size();
+    }
+
+    private void withdrawFallbackPrayerRestore() {
+        int threshold = config.potionThreshold();
+        if (threshold <= 0) {
+            ignoreFallbackPrayerThreshold = false;
+            return;
+        }
+
+        int targetDoses = Math.max(8, threshold);
+        for (String potionName : FALLBACK_PRAYER_PRIORITY) {
+            if (getPrayerPotionDoses() >= targetDoses
+                    || Rs2Inventory.emptySlotCount() <= 0) {
+                break;
+            }
+
+            Rs2ItemModel bankPotion =
+                    Rs2Bank.getBankItem(potionName, true);
+            if (bankPotion == null || bankPotion.getQuantity() <= 0) {
+                continue;
+            }
+
+            int dosesPerPotion = parsePotionDoses(potionName);
+            int dosesNeeded = Math.max(
+                    1, targetDoses - getPrayerPotionDoses());
+            int amount = Math.min(
+                    (dosesNeeded + dosesPerPotion - 1)
+                            / dosesPerPotion,
+                    Math.min(bankPotion.getQuantity(),
+                            Rs2Inventory.emptySlotCount()));
+            int before = getPrayerPotionDoses();
+            if (amount > 0
+                    && withdrawBankAmount(potionName, amount)) {
+                sleepUntil(() ->
+                        getPrayerPotionDoses() > before, 3_000);
+                log.info("Withdrew {} x {} for setup-free banking",
+                        amount, potionName);
+            }
+        }
+
+        ignoreFallbackPrayerThreshold =
+                getPrayerPotionDoses() < threshold;
+        if (ignoreFallbackPrayerThreshold) {
+            log.warn("No usable prayer restore met the {}-dose "
+                    + "threshold; setup-free banking will not loop on it",
+                    threshold);
+        }
+    }
+
+    private int parsePotionDoses(String itemName) {
+        for (int doses = 4; doses >= 1; doses--) {
+            if (itemName.endsWith("(" + doses + ")")) {
+                return doses;
+            }
+        }
+        return 1;
+    }
+
+    private boolean withdrawBankAmount(String itemName, int amount) {
+        return withdrawBankAmount(
+                Rs2Bank.getBankItem(itemName, true), amount);
+    }
+
+    private boolean withdrawBankAmount(int itemId, int amount) {
+        return withdrawBankAmount(
+                Rs2Bank.getBankItem(itemId), amount);
+    }
+
+    /**
+     * Avoids the private-server quantity dialogue entirely. The bundled
+     * Withdraw-X path can withdraw the items and then terminate the scheduled
+     * Slayer run before returning. Repeated Withdraw-1 actions are bounded by
+     * the requested quantity, available stock, and inventory capacity.
+     */
+    private boolean withdrawBankAmount(
+            Rs2ItemModel bankItem, int amount) {
+        if (bankItem == null || amount <= 0 || !Rs2Bank.isOpen()) {
+            return false;
+        }
+
+        int itemId = bankItem.getId();
+        int startingQuantity = Rs2Inventory.itemQuantity(itemId);
+        int inventoryCapacity = bankItem.isStackable()
+                ? amount
+                : Rs2Inventory.emptySlotCount();
+        int requested = Math.min(
+                amount,
+                Math.min(bankItem.getQuantity(), inventoryCapacity));
+        if (requested <= 0) {
+            return false;
+        }
+
+        log.info("Withdrawing {} x {} using Near-Reality "
+                        + "Withdraw-1 fallback",
+                requested, bankItem.getName());
+        int invoked = 0;
+        for (int i = 0; i < requested; i++) {
+            if (!Rs2Bank.withdrawOne(itemId)) {
+                break;
+            }
+            invoked++;
+            sleep(60, 100);
+        }
+
+        if (invoked <= 0) {
+            return false;
+        }
+
+        sleepUntil(() ->
+                        Rs2Inventory.itemQuantity(itemId)
+                                > startingQuantity,
+                4_000);
+        int received = Math.max(
+                0,
+                Rs2Inventory.itemQuantity(itemId)
+                        - startingQuantity);
+        if (received <= 0) {
+            log.warn("Withdraw-1 fallback invoked {} times for {} "
+                            + "but no inventory change was observed",
+                    invoked, bankItem.getName());
+        }
+        return received > 0;
+    }
+
+    private void warnFallbackBanking(String message) {
+        long now = System.currentTimeMillis();
+        if (now >= nextFallbackBankWarningAt) {
+            nextFallbackBankWarningAt =
+                    now + FALLBACK_BANK_WARNING_DELAY_MS;
+            log.warn(message);
         }
     }
 
@@ -1449,7 +2932,7 @@ public class SlayerScript extends Script {
 
         if (Rs2Bank.hasBankItem(finishingItemId, 1)) {
             log.info("Withdrawing {} finishing items (have {}, task remaining {})", needed, alreadyHave, remaining);
-            Rs2Bank.withdrawX(finishingItemId, needed);
+            withdrawBankAmount(finishingItemId, needed);
             sleep(300, 600);
         } else {
             log.warn("Finishing item (ID {}) not found in bank", finishingItemId);
@@ -1827,16 +3310,623 @@ public class SlayerScript extends Script {
             return;
         }
 
+        if (config.useNearRealityTeleports()
+                && !nrTaskTeleportFinished
+                && handleNearRealityTaskTeleport()) {
+            return;
+        }
+
         // Walk to destination if not already moving
         if (!Rs2Player.isMoving()) {
+            applyNearRealityTransportRequirements();
             log.info("Walking to task location: {}", taskLocationName);
             Rs2Walker.walkTo(taskDestination);
         }
     }
 
+    /**
+     * Near-Reality raises the Fremennik Slayer Dungeon strange-floor
+     * shortcuts from 43 to 81 Agility. The bundled shortest-path data keeps
+     * the OSRS requirement, which sends players below 81 into an endless
+     * shortcut retry instead of selecting the walk-around route.
+     */
+    private void applyNearRealityTransportRequirements() {
+        if (ShortestPathPlugin.getPathfinderConfig() == null) {
+            return;
+        }
+
+        Map<WorldPoint, Set<Transport>> transports =
+                ShortestPathPlugin.getTransports();
+        if (transports == null) {
+            return;
+        }
+
+        int patched = 0;
+        for (Set<Transport> routes : transports.values()) {
+            if (routes == null) {
+                continue;
+            }
+            for (Transport route : routes) {
+                if (route == null
+                        || route.getObjectId()
+                            != FREMENNIK_STRANGE_FLOOR_OBJECT_ID) {
+                    continue;
+                }
+                int[] requiredLevels = route.getSkillLevels();
+                int agilityIndex = Skill.AGILITY.ordinal();
+                if (requiredLevels != null
+                        && requiredLevels.length > agilityIndex
+                        && requiredLevels[agilityIndex]
+                            < NR_FREMENNIK_SHORTCUT_AGILITY_LEVEL) {
+                    requiredLevels[agilityIndex] =
+                            NR_FREMENNIK_SHORTCUT_AGILITY_LEVEL;
+                    patched++;
+                }
+            }
+        }
+
+        if (patched > 0) {
+            ShortestPathPlugin.getPathfinderConfig()
+                    .invalidateTransportRefreshCache();
+            log.info("Near-Reality transport override: object={} "
+                            + "agilityRequirement={} patchedRoutes={}; "
+                            + "the walker will use the dungeon route around",
+                    FREMENNIK_STRANGE_FLOOR_OBJECT_ID,
+                    NR_FREMENNIK_SHORTCUT_AGILITY_LEVEL,
+                    patched);
+        }
+    }
+
+    private MonsterLocation findTaskLocation(
+            String taskName, int minClustering,
+            boolean avoidWilderness) {
+        List<String> monsterNames = getTaskMonsterNames(taskName);
+        if (monsterNames.isEmpty()) {
+            return null;
+        }
+
+        for (String monsterName : monsterNames) {
+            MonsterLocation location;
+            try {
+                location = Rs2NpcManager.getClosestLocation(
+                        monsterName, minClustering, avoidWilderness);
+            } catch (IndexOutOfBoundsException exception) {
+                // The client utility indexes validLocations with the result of
+                // findNearestAccessibleTarget(). That result is -1 when none
+                // of the candidate centers is web-walk accessible (for
+                // example, God Wars Dungeon from Home), which otherwise makes
+                // task detection fail forever before our server teleport can
+                // be selected.
+                location = findSafeFallbackTaskLocation(
+                        monsterName, minClustering, avoidWilderness);
+                log.warn("Client location selection could not find an "
+                                + "accessible route for {}; using fallback "
+                                + "location {}",
+                        monsterName,
+                        location == null
+                                ? "<none>"
+                                : location.getLocationName());
+            }
+            if (location != null) {
+                Rs2Slayer.slayerTaskMonsterTarget = monsterName;
+                return location;
+            }
+        }
+        return null;
+    }
+
+    private MonsterLocation findSafeFallbackTaskLocation(
+            String monsterName, int minClustering,
+            boolean avoidWilderness) {
+        List<MonsterLocation> locations =
+                Rs2NpcManager.getNpcLocations(monsterName);
+        if (locations == null || locations.isEmpty()) {
+            return null;
+        }
+
+        WorldPoint playerLocation = Rs2Player.getWorldLocation();
+        return locations.stream()
+                .filter(Objects::nonNull)
+                .filter(location -> location.getCoords() != null
+                        && location.getCoords().size() > minClustering)
+                .filter(location -> !avoidWilderness
+                        || location.getLocationName() == null
+                        || !location.getLocationName().toLowerCase()
+                            .contains("wilderness"))
+                .filter(location ->
+                        location.getBestClusterCenter() != null)
+                .min(Comparator.comparingInt(location -> {
+                    if (playerLocation == null) {
+                        return Integer.MAX_VALUE;
+                    }
+                    return playerLocation.distanceTo(
+                            location.getBestClusterCenter());
+                }))
+                .orElse(null);
+    }
+
+    private List<String> getTaskMonsterNames(String taskName) {
+        if (isBlank(taskName)) {
+            return java.util.Collections.emptyList();
+        }
+
+        // The upstream Slayer category table currently maps Hill Giants to
+        // Cyclops. Use the actual assigned monster for both location fallback
+        // and combat targeting.
+        if (normalizeForTaskMatch(taskName).equals("hill giants")) {
+            return java.util.Collections.singletonList("Hill Giant");
+        }
+
+        List<String> monsterNames =
+                Rs2NpcManager.getSlayerMonstersByCategory(taskName);
+        if (monsterNames == null) {
+            return java.util.Collections.emptyList();
+        }
+        return monsterNames.stream()
+                .filter(name -> !Rs2Slayer.blacklistedSlayerMonsters
+                        .contains(name))
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * Returns a reliable Catacombs room for tasks supported by the local
+     * location registry. Explicit user profiles and cannon routes still win.
+     */
+    private SlayerLocation getPreferredCatacombsLocation(String taskName) {
+        String normalized = normalizeForTaskMatch(taskName);
+        switch (normalized) {
+            case "abyssal demons":
+                return SlayerLocation.CATACOMBS_ABYSSAL_DEMONS;
+            case "ankou":
+                return SlayerLocation.CATACOMBS_ANKOU;
+            case "black demons":
+                return SlayerLocation.CATACOMBS_BLACK_DEMONS;
+            case "bloodveld":
+            case "bloodvelds":
+                return SlayerLocation.CATACOMBS_MUTATED_BLOODVELDS;
+            case "dagannoth":
+                return SlayerLocation.CATACOMBS_DAGANNOTH;
+            case "dust devils":
+                return SlayerLocation.CATACOMBS_DUST_DEVILS;
+            case "fire giants":
+                return SlayerLocation.CATACOMBS_FIRE_GIANTS;
+            case "greater demons":
+                return SlayerLocation.CATACOMBS_GREATER_DEMONS;
+            case "hellhounds":
+                return SlayerLocation.CATACOMBS_HELLHOUNDS;
+            case "hill giants":
+                return SlayerLocation.CATACOMBS_HILL_GIANTS;
+            case "nechryael":
+                return SlayerLocation.CATACOMBS_NECHRYAEL;
+            default:
+                return null;
+        }
+    }
+
+    /**
+     * Uses an explicit Near-Reality dungeon alias when possible, then falls
+     * back to a learned destination only when its arrival is genuinely close
+     * to the task tile. This avoids selecting nearby-looking coordinates from
+     * an unrelated underground map.
+     */
+    private boolean handleNearRealityTaskTeleport() {
+        String destination = resolveNearRealityTaskDestination();
+        if (destination == null) {
+            nrTaskTeleportFinished = true;
+            return false;
+        }
+
+        WorldPoint arrival = NearRealityTeleportService.getArrival(destination)
+                .orElse(null);
+        WorldPoint playerLocation = Rs2Player.getWorldLocation();
+        if (arrival == null) {
+            nrTaskTeleportFinished = true;
+            return false;
+        }
+        if (playerLocation != null
+                && playerLocation.getPlane() == arrival.getPlane()
+                && playerLocation.distanceTo2D(arrival) <= 20) {
+            nrTaskTeleportFinished = true;
+            return false;
+        }
+        if (playerLocation != null
+                && playerLocation.getPlane() == taskDestination.getPlane()
+                && playerLocation.distanceTo2D(taskDestination) <= NR_NEARBY_DESTINATION_RADIUS) {
+            nrTaskTeleportFinished = true;
+            return false;
+        }
+        if (nrTaskTeleportAttempts >= MAX_NR_TASK_TELEPORT_ATTEMPTS) {
+            nrTaskTeleportFinished = true;
+            return false;
+        }
+
+        long now = System.currentTimeMillis();
+        if (now < nextNrTaskTeleportAttemptAt) {
+            return true;
+        }
+        nrTaskTeleportAttempts++;
+
+        if (Rs2Bank.isOpen()) {
+            Rs2Bank.closeBank();
+            sleepUntil(() -> !Rs2Bank.isOpen(), 2_000);
+        }
+        SlayerPlugin.setCurrentLocation("Teleporting: " + destination);
+        log.info("Using Near-Reality teleport '{}' for Slayer location '{}' target={}",
+                destination, taskLocationName, taskDestination);
+        NearRealityTeleportResult result = NearRealityTeleportService.teleport(
+                destination, NR_TELEPORT_TIMEOUT_MS);
+        nextNrTaskTeleportAttemptAt = System.currentTimeMillis()
+                + NR_TELEPORT_RETRY_DELAY_MS;
+        log.info("Near-Reality Slayer teleport '{}' result={} attempt={}/{}",
+                destination, result, nrTaskTeleportAttempts,
+                MAX_NR_TASK_TELEPORT_ATTEMPTS);
+
+        if (result.isSuccess()
+                || result.getStatus() == NearRealityTeleportResult.Status.NOT_FOUND
+                || nrTaskTeleportAttempts >= MAX_NR_TASK_TELEPORT_ATTEMPTS) {
+            nrTaskTeleportFinished = true;
+        }
+        return true;
+    }
+
+    /**
+     * Near-Reality can retain the remaining Slayer count while temporarily
+     * clearing the upstream task lookup. Keep a task name associated with the
+     * server's raw task id so plugin reloads and transient null reads do not
+     * lose the assignment.
+     */
+    private String resolveCurrentTaskName() {
+        loadPersistedTask();
+
+        String nativeTaskName = normalizeTaskName(Rs2Slayer.getSlayerTask());
+        if (!isBlank(nativeTaskName)) {
+            rememberTaskName(nativeTaskName, "RuneLite task lookup");
+            return nativeTaskName;
+        }
+
+        String observed = normalizeTaskName(observedTaskName);
+        if (!isBlank(observed)) {
+            observedTaskName = "";
+            rememberTaskName(observed, "Slayer dialogue/chat");
+            return observed;
+        }
+
+        int currentTaskId = getCurrentTaskId();
+        if (!isBlank(lastKnownTaskName)
+                && (currentTaskId <= 0
+                    || lastKnownTaskId <= 0
+                    || lastKnownTaskId == currentTaskId)) {
+            return lastKnownTaskName;
+        }
+
+        String inferred = inferTaskFromCurrentLocation();
+        if (!isBlank(inferred)) {
+            rememberTaskName(inferred, "nearby task monsters");
+            return inferred;
+        }
+
+        return "";
+    }
+
+    /**
+     * Captures assignment text emitted by Near-Reality. The scheduled script
+     * consumes the result so state and persistence changes stay on one thread.
+     */
+    public void observeTaskText(String text) {
+        if (isBlank(text)) {
+            return;
+        }
+
+        String normalizedText = normalizeForTaskMatch(text);
+        if (!containsTaskCue(normalizedText)) {
+            return;
+        }
+
+        String taskName = extractKnownTaskName(text);
+        if (!isBlank(taskName)) {
+            observedTaskName = taskName;
+        }
+    }
+
+    private void handleUnknownTaskName() {
+        if (SlayerPlugin.getState() != SlayerState.IDLE) {
+            SlayerPlugin.setState(SlayerState.IDLE);
+            resetTravelData();
+        }
+
+        if (Rs2Dialogue.isInDialogue()) {
+            String taskName = extractKnownTaskName(Rs2Dialogue.getDialogueText());
+            if (!isBlank(taskName)) {
+                rememberTaskName(taskName, "Slayer master dialogue");
+                return;
+            }
+            handleSlayerDialogue();
+            return;
+        }
+
+        long now = System.currentTimeMillis();
+        if (now < nextUnknownTaskQueryAt) {
+            return;
+        }
+        nextUnknownTaskQueryAt = now + UNKNOWN_TASK_QUERY_DELAY_MS;
+
+        SlayerMaster master = config.slayerMaster();
+        Rs2NpcModel masterNpc = reachSlayerMaster(
+                master, "Resolving current task");
+        if (masterNpc != null) {
+            boolean requested = masterNpc.click("Assignment")
+                    || masterNpc.click("Check")
+                    || masterNpc.click("Talk-to");
+            if (requested) {
+                log.info("Asking {} for the current Slayer assignment",
+                        master.getName());
+                sleepUntil(Rs2Dialogue::isInDialogue, 5_000);
+            }
+        }
+
+        if (now >= nextUnknownTaskWarningAt) {
+            nextUnknownTaskWarningAt =
+                    now + UNKNOWN_TASK_WARNING_DELAY_MS;
+            log.warn("Slayer count is active but its task name is unavailable; "
+                    + "querying the Home Slayer master for the assignment");
+        }
+    }
+
+    private String inferTaskFromCurrentLocation() {
+        WorldPoint playerLocation = Rs2Player.getWorldLocation();
+        if (playerLocation == null
+                || playerLocation.getPlane() != 0
+                || playerLocation.getX() < 2960
+                || playerLocation.getX() > 3040
+                || playerLocation.getY() < 9520
+                || playerLocation.getY() > 9620) {
+            return "";
+        }
+
+        Rs2NpcModel hobgoblin = Microbot.getRs2NpcCache().query()
+                .withName("Hobgoblin")
+                .nearestOnClientThread();
+        return hobgoblin != null ? Task.HOBGOBLINS.getName() : "";
+    }
+
+    private void rememberTaskName(String taskName, String source) {
+        String normalized = normalizeTaskName(taskName);
+        if (isBlank(normalized)) {
+            return;
+        }
+
+        int taskId = getCurrentTaskId();
+        boolean changed = !normalized.equalsIgnoreCase(lastKnownTaskName)
+                || taskId != lastKnownTaskId;
+        lastKnownTaskName = normalized;
+        lastKnownTaskId = taskId;
+
+        if (changed) {
+            resetTravelData();
+            log.info("Remembered Slayer task '{}' from {} (taskId={})",
+                    normalized, source, taskId);
+            if (configManager != null && taskId > 0) {
+                configManager.setRSProfileConfiguration(
+                        TASK_CONFIG_GROUP, LAST_TASK_NAME_KEY, normalized);
+                configManager.setRSProfileConfiguration(
+                        TASK_CONFIG_GROUP, LAST_TASK_ID_KEY, taskId);
+            }
+        }
+    }
+
+    private void loadPersistedTask() {
+        if (persistedTaskLoaded) {
+            return;
+        }
+        persistedTaskLoaded = true;
+        if (configManager == null) {
+            return;
+        }
+
+        String persistedName = configManager.getRSProfileConfiguration(
+                TASK_CONFIG_GROUP, LAST_TASK_NAME_KEY);
+        Integer persistedId = configManager.getRSProfileConfiguration(
+                TASK_CONFIG_GROUP, LAST_TASK_ID_KEY, Integer.class);
+        int currentTaskId = getCurrentTaskId();
+        if (!isBlank(persistedName)
+                && persistedId != null
+                && persistedId > 0
+                && persistedId == currentTaskId) {
+            lastKnownTaskName = persistedName.trim();
+            lastKnownTaskId = persistedId;
+            log.info("Restored Slayer task '{}' for taskId={}",
+                    lastKnownTaskName, lastKnownTaskId);
+        }
+    }
+
+    private void clearRememberedTask() {
+        lastKnownTaskName = "";
+        lastKnownTaskId = -1;
+        observedTaskName = "";
+        ignoreFallbackPrayerThreshold = false;
+        ignoreFallbackFoodThreshold = false;
+        resetTravelData();
+        if (configManager != null) {
+            configManager.unsetRSProfileConfiguration(
+                    TASK_CONFIG_GROUP, LAST_TASK_NAME_KEY);
+            configManager.unsetRSProfileConfiguration(
+                    TASK_CONFIG_GROUP, LAST_TASK_ID_KEY);
+        }
+    }
+
+    private int getCurrentTaskId() {
+        return Microbot.getVarbitPlayerValue(VarPlayerID.SLAYER_TARGET);
+    }
+
+    private String getCurrentTaskName() {
+        return normalizeTaskName(lastKnownTaskName);
+    }
+
+    private static String extractKnownTaskName(String text) {
+        if (isBlank(text)) {
+            return "";
+        }
+
+        String haystack = " " + normalizeForTaskMatch(text) + " ";
+        return Arrays.stream(Task.values())
+                .sorted(Comparator.comparingInt(
+                        (Task task) -> task.getName().length()).reversed())
+                .filter(task -> containsTaskName(
+                        haystack, task.getName()))
+                .map(Task::getName)
+                .findFirst()
+                .orElse("");
+    }
+
+    private static boolean containsTaskName(
+            String normalizedHaystack, String taskName) {
+        String normalizedTask = normalizeForTaskMatch(taskName);
+        if (normalizedHaystack.contains(" " + normalizedTask + " ")) {
+            return true;
+        }
+        if (normalizedTask.endsWith("s")
+                && normalizedTask.length() > 1) {
+            String singular = normalizedTask.substring(
+                    0, normalizedTask.length() - 1);
+            return normalizedHaystack.contains(" " + singular + " ");
+        }
+        return false;
+    }
+
+    private static boolean containsTaskCue(String normalizedText) {
+        return normalizedText.contains("task")
+                || normalizedText.contains("assignment")
+                || normalizedText.contains("assigned")
+                || normalizedText.contains("kill")
+                || normalizedText.contains("slay")
+                || normalizedText.contains("hunt");
+    }
+
+    private static String normalizeForTaskMatch(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.toLowerCase()
+                .replaceAll("[^a-z0-9']+", " ")
+                .trim();
+    }
+
+    private static String normalizeTaskName(String taskName) {
+        return taskName == null ? "" : taskName.trim();
+    }
+
+    private static boolean isTaskInConfiguredList(
+            String configuredList, String taskName) {
+        String normalizedTask = normalizeForTaskMatch(taskName);
+        if (isBlank(configuredList)
+                || normalizedTask.isEmpty()) {
+            return false;
+        }
+
+        return Arrays.stream(configuredList.split(",", -1))
+                .map(SlayerScript::normalizeForTaskMatch)
+                .filter(entry -> !entry.isEmpty())
+                .anyMatch(normalizedTask::equals);
+    }
+
+    private static boolean isBlank(String value) {
+        return value == null || value.trim().isEmpty();
+    }
+
+    private String resolveNearRealityTaskDestination() {
+        if (taskDestination == null) {
+            return null;
+        }
+
+        String location = taskLocationName == null
+                ? ""
+                : taskLocationName.toLowerCase().trim();
+        String exact = findKnownNearRealityDestination(taskLocationName);
+        if (exact != null) {
+            return exact;
+        }
+
+        String preferred = null;
+        if (location.contains("catacombs")) {
+            preferred = "Catacombs of Kourend";
+        } else if (location.contains("slayer tower")) {
+            preferred = "Slayer Tower";
+        } else if (location.contains("stronghold") && location.contains("slayer")) {
+            preferred = "Stronghold Slayer Cave";
+        } else if (location.contains("karuulm")) {
+            preferred = "Karuulm Slayer Dungeon";
+        } else if (location.contains("smoke devil")) {
+            preferred = "Thermonuclear Smoke Devil";
+        } else if (location.contains("smoke dungeon")) {
+            preferred = "Smoke Dungeon";
+        } else if (location.contains("chasm")) {
+            preferred = "Chasm of Fire";
+        } else if (location.contains("fossil island") && location.contains("wyvern")) {
+            preferred = "Wyvern Cave";
+        } else if (location.contains("fremennik")) {
+            preferred = "Fremennik Slayer Dungeon";
+        } else if (location.contains("asgarnia")) {
+            preferred = "Asgarnian Ice Dungeon";
+        } else if (location.contains("kalphite")) {
+            preferred = "Kalphite Cave";
+        } else if (location.contains("god wars")) {
+            preferred = "Trollheim";
+        } else if (location.contains("lunar") && location.contains("suqah")) {
+            preferred = "Suqahs";
+        } else if (location.contains("mos le") && location.contains("cave")) {
+            preferred = "Mos Le'Harmless Dungeon";
+        } else if (location.contains("lighthouse") && location.contains("dagannoth")) {
+            preferred = "Dagannoths (Lighthouse)";
+        } else if (location.contains("dagannoth kings")) {
+            preferred = "Dagannoth Kings";
+        } else if (location.contains("ape atoll")) {
+            preferred = "Monkey Guards";
+        } else if (location.contains("araxyte")) {
+            preferred = "Araxxor";
+        } else if (location.contains("keldagrim")) {
+            preferred = "Blast Furnace";
+        } else if (location.contains("death plateau")) {
+            preferred = "Trolls";
+        } else if (location.contains("isle of stone")) {
+            preferred = "Jormungand's Prison";
+        }
+
+        String mapped = findKnownNearRealityDestination(preferred);
+        if (mapped != null) {
+            return mapped;
+        }
+
+        Optional<String> nearest = NearRealityTeleportService
+                .getNearestDestination(taskDestination);
+        if (!nearest.isPresent()) {
+            return null;
+        }
+        WorldPoint nearestArrival = NearRealityTeleportService
+                .getArrival(nearest.get())
+                .orElse(null);
+        if (nearestArrival == null
+                || nearestArrival.getPlane() != taskDestination.getPlane()
+                || nearestArrival.distanceTo2D(taskDestination)
+                    > NR_NEARBY_DESTINATION_RADIUS) {
+            return null;
+        }
+        return nearest.get();
+    }
+
+    private String findKnownNearRealityDestination(String requested) {
+        if (requested == null || requested.trim().isEmpty()) {
+            return null;
+        }
+        return NearRealityTeleportService.getKnownDestinationNames().stream()
+                .filter(name -> name.equalsIgnoreCase(requested.trim()))
+                .findFirst()
+                .orElse(null);
+    }
+
     private void handleAtLocationState(boolean hasTask, int remaining) {
         if (!hasTask || remaining <= 0) {
             log.info("Task complete or no task");
+            suspendCombatAutomationForTransition();
             // Pick up cannon if placed
             if (cannonPlaced) {
                 log.info("Picking up cannon after task completion");
@@ -1849,20 +3939,7 @@ public class SlayerScript extends Script {
             resetTravelData();
             initialSetupDone = false;
 
-            // Use POH after task if enabled
-            if (config.usePohPool() && config.usePohAfterTask() && shouldUsePoh()) {
-                log.info("Task complete, restoring at POH before getting new task");
-                stateAfterPoh = config.getNewTask() ? SlayerState.GETTING_TASK : SlayerState.IDLE;
-                SlayerPlugin.setState(SlayerState.RESTORING_AT_POH);
-                return;
-            }
-
-            if (config.getNewTask()) {
-                log.info("Transitioning to GETTING_TASK for new assignment");
-                SlayerPlugin.setState(SlayerState.GETTING_TASK);
-            } else {
-                SlayerPlugin.setState(SlayerState.IDLE);
-            }
+            beginHomeRejuvenationAfterTask();
             return;
         }
 
@@ -1979,7 +4056,7 @@ public class SlayerScript extends Script {
                         TASK_COMPLETE_LOOT_DELAY_MS / 1000);
                 taskCompletedLooting = true;
                 taskCompletedTime = System.currentTimeMillis();
-                deactivateProfilePrayer();
+                suspendCombatAutomationForTransition();
             }
 
             // Continue looting during the delay period
@@ -2010,20 +4087,7 @@ public class SlayerScript extends Script {
             resetTravelData();
             initialSetupDone = false;
 
-            // Use POH after task if enabled
-            if (config.usePohPool() && config.usePohAfterTask() && shouldUsePoh()) {
-                log.info("Task complete, restoring at POH before getting new task");
-                stateAfterPoh = config.getNewTask() ? SlayerState.GETTING_TASK : SlayerState.IDLE;
-                SlayerPlugin.setState(SlayerState.RESTORING_AT_POH);
-                return;
-            }
-
-            if (config.getNewTask()) {
-                log.info("Transitioning to GETTING_TASK for new assignment");
-                SlayerPlugin.setState(SlayerState.GETTING_TASK);
-            } else {
-                SlayerPlugin.setState(SlayerState.IDLE);
-            }
+            beginHomeRejuvenationAfterTask();
             return;
         }
 
@@ -2305,7 +4369,7 @@ public class SlayerScript extends Script {
      * for that monster, we don't need to carry the item.
      */
     private int getRequiredFinishingItemId() {
-        String task = Rs2Slayer.getSlayerTask();
+        String task = getCurrentTaskName();
         if (task == null) return -1;
         String taskLower = task.toLowerCase();
         if (taskLower.contains("lizard") && !taskLower.contains("lizardm")
@@ -2767,16 +4831,17 @@ public class SlayerScript extends Script {
         // Log target monsters for debugging
         if (targetMonsters == null || targetMonsters.isEmpty()) {
             log.warn("No target monsters found for current task. Task: {}, Profile: {}",
-                    Rs2Slayer.getSlayerTask(),
+                    getCurrentTaskName(),
                     activeJsonProfile != null ? "found" : "null");
 
             // Fallback: try to attack anything that's attacking us ONLY at task location
             if (taskDestination != null) {
                 WorldPoint playerLocation = Rs2Player.getWorldLocation();
-                if (playerLocation != null && playerLocation.distanceTo(taskDestination) <= config.attackRadius()) {
+                if (playerLocation != null && playerLocation.distanceTo(taskDestination) <= getEffectiveAttackRadius()) {
                     Rs2NpcModel anyAttacker = findAnyNpcAttackingUs();
                     if (anyAttacker != null) {
                         log.info("Fallback: Attacking {} that is attacking us (at task location)", anyAttacker.getName());
+                        prepareProtectionBeforeAttack(anyAttacker);
                         if (anyAttacker.click("Attack")) {
                             sleepUntil(Rs2Player::isInteracting, 1000);
                         }
@@ -2793,6 +4858,7 @@ public class SlayerScript extends Script {
             Rs2NpcModel superior = findNearbySuperior();
             if (superior != null) {
                 log.info("Superior monster detected: {}! Attacking.", superior.getName());
+                prepareProtectionBeforeAttack(superior);
                 if (superior.click("Attack")) {
                     sleepUntil(Rs2Player::isInteracting, 1000);
                 }
@@ -2822,6 +4888,7 @@ public class SlayerScript extends Script {
             Rs2NpcModel attacker = findNpcAttackingUs(targetMonsters);
             if (attacker != null) {
                 log.info("Retaliating against target monster: {}", attacker.getName());
+                prepareProtectionBeforeAttack(attacker);
                 if (attacker.click("Attack")) {
                     sleepUntil(Rs2Player::isInteracting, 1000);
                 }
@@ -2831,10 +4898,11 @@ public class SlayerScript extends Script {
             // Fallback: attack ANY NPC that is attacking us ONLY if we're at the task location
             if (taskDestination != null) {
                 WorldPoint playerLocation = Rs2Player.getWorldLocation();
-                if (playerLocation != null && playerLocation.distanceTo(taskDestination) <= config.attackRadius()) {
+                if (playerLocation != null && playerLocation.distanceTo(taskDestination) <= getEffectiveAttackRadius()) {
                     Rs2NpcModel anyAttacker = findAnyNpcAttackingUs();
                     if (anyAttacker != null) {
                         log.info("Fallback: Retaliating against {} (at task location, not in target list)", anyAttacker.getName());
+                        prepareProtectionBeforeAttack(anyAttacker);
                         if (anyAttacker.click("Attack")) {
                             sleepUntil(Rs2Player::isInteracting, 1000);
                         }
@@ -2853,7 +4921,7 @@ public class SlayerScript extends Script {
                 .where(npc -> targetMonsters.stream()
                         .anyMatch(monster -> matchesTargetMonster(npc.getName(), monster)))
                 .where(npc -> taskDestination == null ||
-                        npc.getWorldLocation().distanceTo(taskDestination) <= config.attackRadius())
+                        npc.getWorldLocation().distanceTo(taskDestination) <= getEffectiveAttackRadius())
                 .toListOnClientThread()
                 .stream()
                 .sorted(Comparator
@@ -2871,7 +4939,7 @@ public class SlayerScript extends Script {
                     .where(npc -> !npc.isDead())
                     .where(npc -> npc.getName() != null)
                     .where(npc -> taskDestination == null ||
-                            npc.getWorldLocation().distanceTo(taskDestination) <= config.attackRadius())
+                            npc.getWorldLocation().distanceTo(taskDestination) <= getEffectiveAttackRadius())
                     .toListOnClientThread()
                     .stream()
                     .map(Rs2NpcModel::getName)
@@ -2885,7 +4953,7 @@ public class SlayerScript extends Script {
             if (config.hopWhenCrashed() && taskDestination != null) {
                 WorldPoint playerLocation = Rs2Player.getWorldLocation();
                 boolean atTaskLocation = playerLocation != null &&
-                        playerLocation.distanceTo(taskDestination) <= config.attackRadius();
+                        playerLocation.distanceTo(taskDestination) <= getEffectiveAttackRadius();
 
                 if (atTaskLocation) {
                     // Start or check crash detection timer
@@ -2923,6 +4991,7 @@ public class SlayerScript extends Script {
 
         // Attack the first NPC (prioritizes those attacking us, then closest)
         Rs2NpcModel target = attackableNpcs.get(0);
+        prepareProtectionBeforeAttack(target);
         if (target.click("Attack")) {
             log.info("Attacking {}", target.getName());
             sleepUntil(Rs2Player::isInteracting, 1000);
@@ -3031,7 +5100,7 @@ public class SlayerScript extends Script {
                 .where(npc -> targetMonsters.stream()
                         .anyMatch(monster -> matchesTargetMonster(npc.getName(), monster)))
                 .where(npc -> taskDestination == null ||
-                        npc.getWorldLocation().distanceTo(taskDestination) <= config.attackRadius() + 5)
+                        npc.getWorldLocation().distanceTo(taskDestination) <= getEffectiveAttackRadius() + 5)
                 .first();
     }
 
@@ -3115,7 +5184,7 @@ public class SlayerScript extends Script {
                         .anyMatch(monster -> npc.getName().equalsIgnoreCase(monster)))
                 .where(npc -> !npc.isDead())
                 .where(npc -> taskDestination == null ||
-                        npc.getWorldLocation().distanceTo(taskDestination) <= config.attackRadius())
+                        npc.getWorldLocation().distanceTo(taskDestination) <= getEffectiveAttackRadius())
                 .toList();
 
         if (nearbyMonsters.isEmpty()) {
@@ -3157,6 +5226,7 @@ public class SlayerScript extends Script {
             if (activeJsonProfile.shouldUseGoading() && bestTarget != null) {
                 log.info("Attacking {} to trigger goading aggro ({} monsters nearby)",
                         bestTarget.getName(), nearbyMonsters.size());
+                prepareProtectionBeforeAttack(bestTarget);
                 if (bestTarget.click("Attack")) {
                     sleepUntil(Rs2Player::isInteracting, 1000);
                 }
@@ -3178,9 +5248,15 @@ public class SlayerScript extends Script {
         log.info("Attacking {} with autocast {} ({} monsters stacked)",
                 bestTarget.getName(), spell.name(), maxStackedCount);
 
+        prepareProtectionBeforeAttack(bestTarget);
         if (bestTarget.click("Attack")) {
             sleepUntil(Rs2Player::isInteracting, 1000);
         }
+    }
+
+    private void prepareProtectionBeforeAttack(Rs2NpcModel target) {
+        SlayerPlugin.getFlickerScript()
+                .prepareForIncomingAttack(target);
     }
 
     /**
@@ -3189,6 +5265,10 @@ public class SlayerScript extends Script {
      * This allows targeting specific monsters like "rune dragons" when task is "metal dragons".
      */
     private List<String> getTargetMonsterNames() {
+        if (isUsingCanifisWerewolfRoute()) {
+            return NR_CANIFIS_WEREWOLF_TARGETS;
+        }
+
         // Check if profile specifies a variant
         if (activeJsonProfile != null && activeJsonProfile.hasVariant()) {
             String variant = activeJsonProfile.getVariant();
@@ -3197,14 +5277,14 @@ public class SlayerScript extends Script {
         }
 
         // Try standard slayer monster list first
-        List<String> monsters = Rs2Slayer.getSlayerMonsters();
+        String taskName = getCurrentTaskName();
+        List<String> monsters = getTaskMonsterNames(taskName);
         if (monsters != null && !monsters.isEmpty()) {
             return monsters;
         }
 
         // Fallback: convert task name from plural to singular
         // e.g., "Frost Dragons" -> "Frost dragon"
-        String taskName = Rs2Slayer.getSlayerTask();
         if (taskName != null && !taskName.isEmpty()) {
             String singularName = convertTaskNameToNpcName(taskName);
             log.debug("Using fallback NPC name: {} (from task: {})", singularName, taskName);
@@ -3232,7 +5312,11 @@ public class SlayerScript extends Script {
         String npcLower = npcName.toLowerCase();
         String targetLower = targetMonster.toLowerCase();
 
-        if (isUsingVariant()) {
+        if (isUsingCanifisWerewolfRoute()) {
+            // Resident names are deliberately exact so short names such as
+            // Lev cannot partially match an unrelated NPC.
+            return npcLower.equals(targetLower);
+        } else if (isUsingVariant()) {
             // Exact match for variants (e.g., "baby blue dragon" should NOT match "blue dragon")
             return npcLower.equals(targetLower);
         } else {
@@ -3290,7 +5374,7 @@ public class SlayerScript extends Script {
                 .where(npc -> npc.getName() != null)
                 .where(npc -> SUPERIOR_MONSTERS.contains(npc.getName()))
                 .where(npc -> taskDestination == null ||
-                        npc.getWorldLocation().distanceTo(taskDestination) <= config.attackRadius() + 5)
+                        npc.getWorldLocation().distanceTo(taskDestination) <= getEffectiveAttackRadius() + 5)
                 .toList()
                 .stream()
                 .min(Comparator.comparingInt(npc ->
@@ -3302,19 +5386,57 @@ public class SlayerScript extends Script {
      * Checks if we need to bank based on food, potion, and cannonball thresholds
      */
     private boolean needsBanking() {
+        SlayerTaskEquipment.Requirement missingRequirement =
+                findMissingTaskRequirement();
+        if (missingRequirement != null) {
+            log.info("Missing Slayer task requirement: {}",
+                    missingRequirement.getLabel());
+            return true;
+        }
+
+        if (isMissingSetupFreeWeapon()) {
+            log.info("Configured setup-free melee weapon is not equipped");
+            return true;
+        }
+
+        if (initialSetupDone
+                && Rs2Equipment.get(
+                        EquipmentInventorySlot.WEAPON) == null) {
+            log.info("No combat weapon is equipped");
+            return true;
+        }
+
+        if (activeJsonProfile != null
+                && activeJsonProfile.isSuperAntifire()
+                && Microbot.getVarbitValue(SUPER_ANTIFIRE_VARBIT) <= 0
+                && Microbot.getVarbitValue(ANTIFIRE_VARBIT) <= 0
+                && !hasSuperAntifirePotion()
+                && !hasDragonfireProtectionShield()) {
+            log.info("No antifire potion or dragonfire-protection "
+                    + "shield remains");
+            return true;
+        }
+
         // Check food threshold
         int foodThreshold = config.foodThreshold();
         if (foodThreshold > 0) {
             int foodCount = Rs2Inventory.getInventoryFood().size();
-            if (foodCount < foodThreshold) {
+            if (ignoreFallbackFoodThreshold && foodCount > 0) {
+                log.debug("Ignoring food threshold after a short "
+                        + "setup-free withdrawal; {} food remain",
+                        foodCount);
+            } else if (foodCount < foodThreshold) {
                 log.info("Food count ({}) below threshold ({})", foodCount, foodThreshold);
                 return true;
+            } else {
+                ignoreFallbackFoodThreshold = false;
             }
         }
 
         // Check prayer potion threshold
         int potionThreshold = config.potionThreshold();
-        if (potionThreshold > 0) {
+        if (potionThreshold > 0
+                && !ignoreFallbackPrayerThreshold) {
             int prayerDoses = getPrayerPotionDoses();
             if (prayerDoses < potionThreshold) {
                 log.info("Prayer potion doses ({}) below threshold ({})", prayerDoses, potionThreshold);
@@ -3413,15 +5535,27 @@ public class SlayerScript extends Script {
     private void resetTravelData() {
         taskDestination = null;
         taskLocationName = "";
+        resetNearRealityTaskTeleportState();
+        nrBankHomeTeleportAttempts = 0;
+        nextNrHomeBankAttemptAt = 0L;
+        nextNrHomeBankWarningAt = 0L;
         SlayerPlugin.setCurrentLocation("");
         // Reset cannon state
         isUsingCannon = false;
         cannonSpot = null;
         // Reset active JSON profile
         activeJsonProfile = null;
+        setupFreeBankingActive = false;
+        nextTaskEquipmentWarningAt = 0L;
         // Reset task completion loot delay
         taskCompletedLooting = false;
         // Note: cannonPlaced is NOT reset here - we track actual cannon placement separately
+    }
+
+    private void resetNearRealityTaskTeleportState() {
+        nrTaskTeleportFinished = false;
+        nrTaskTeleportAttempts = 0;
+        nextNrTaskTeleportAttemptAt = 0L;
     }
 
     // ==================== Prayer Methods ====================
@@ -3494,7 +5628,8 @@ public class SlayerScript extends Script {
         // Flicking modes are handled by FlickerScript, not here
         if (style == PrayerFlickStyle.LAZY_FLICK ||
             style == PrayerFlickStyle.PERFECT_LAZY_FLICK ||
-            style == PrayerFlickStyle.MIXED_LAZY_FLICK) {
+            style == PrayerFlickStyle.MIXED_LAZY_FLICK ||
+            style == PrayerFlickStyle.PERFECT_FLICK) {
             return;
         }
 
@@ -3530,6 +5665,12 @@ public class SlayerScript extends Script {
     private void deactivateProfilePrayer() {
         PrayerFlickStyle style = config.prayerFlickStyle();
 
+        // Offensive prayers are independent of the protection style and must
+        // always be disabled before travel.
+        if (config.useOffensivePrayers()) {
+            deactivateOffensivePrayers();
+        }
+
         if (style == PrayerFlickStyle.OFF) {
             return;
         }
@@ -3542,10 +5683,14 @@ public class SlayerScript extends Script {
             }
         }
 
-        // Disable offensive prayers
-        if (config.useOffensivePrayers()) {
-            deactivateOffensivePrayers();
-        }
+    }
+
+    private void suspendCombatAutomationForTransition() {
+        SlayerPlugin.getFlickerScript()
+                .suspendForNonCombat();
+        SlayerPlugin.getDodgeScript()
+                .setEnabled(false);
+        deactivateProfilePrayer();
     }
 
     // Varbits for prayer unlock status
@@ -3868,15 +6013,52 @@ public class SlayerScript extends Script {
             net.runelite.client.plugins.microbot.inventorysetups.InventorySetup profileSetup = findInventorySetupByName(setupName);
             if (profileSetup != null) {
                 log.debug("Using inventory setup '{}' from profile", setupName);
+                lastMissingInventorySetupName = "";
                 return profileSetup;
-            } else {
-                log.warn("Could not find inventory setup '{}' specified in profile", setupName);
             }
         }
 
-        // No profile setup found - inventory setup must be defined in slayer-profiles.json
-        log.warn("No inventory setup found. Please configure 'setup' in slayer-profiles.json for this task.");
+        warnMissingInventorySetup(setupName);
         return null;
+    }
+
+    private void warnMissingInventorySetup(String setupName) {
+        String warningKey = isBlank(setupName)
+                ? "<none>"
+                : setupName.toLowerCase().trim();
+        if (warningKey.equals(lastMissingInventorySetupName)) {
+            return;
+        }
+        lastMissingInventorySetupName = warningKey;
+
+        if (isBlank(setupName)) {
+            log.info("No task inventory setup configured; setup-free "
+                    + "banking will keep equipped gear and restock supplies");
+        } else {
+            log.warn("Inventory setup '{}' was not found; setup-free "
+                    + "banking will keep equipped gear and restock supplies",
+                    setupName);
+        }
+    }
+
+    private static boolean isWerewolfTask(String taskName) {
+        return taskName != null
+                && taskName.trim().equalsIgnoreCase("Werewolves");
+    }
+
+    private boolean isUsingCanifisWerewolfRoute() {
+        return NR_CANIFIS_WEREWOLF_DESTINATION.equals(taskDestination)
+                && NR_CANIFIS_WEREWOLF_LOCATION.equalsIgnoreCase(
+                    taskLocationName);
+    }
+
+    private int getEffectiveAttackRadius() {
+        if (isUsingCanifisWerewolfRoute()) {
+            return Math.max(
+                    config.attackRadius(),
+                    NR_CANIFIS_WEREWOLF_ATTACK_RADIUS);
+        }
+        return config.attackRadius();
     }
 
     /**
@@ -3901,8 +6083,6 @@ public class SlayerScript extends Script {
             }
         }
 
-        log.warn("Inventory setup '{}' not found. " +
-                "Please create an inventory setup with this name in the Inventory Setups plugin.", name);
         return null;
     }
 
@@ -3972,6 +6152,9 @@ public class SlayerScript extends Script {
             // Reset travel data so we recalculate with non-cannon location
             taskDestination = null;
             taskLocationName = "";
+            nrTaskTeleportFinished = false;
+            nrTaskTeleportAttempts = 0;
+            nextNrTaskTeleportAttemptAt = 0L;
 
             log.info("Cannon mode disabled, will switch to non-cannon setup and location");
             return true;
@@ -4102,33 +6285,6 @@ public class SlayerScript extends Script {
 
     // ==================== End Cannon Helper Methods ====================
 
-    /**
-     * Stops the plugin and logs out the player.
-     * Used when we can't complete a required action (e.g., can't skip a task on skip list)
-     */
-    private void stopAndLogout() {
-        log.info("Stopping plugin and logging out...");
-
-        // Disable prayers
-        deactivateProfilePrayer();
-
-        // Set state to idle
-        SlayerPlugin.setState(SlayerState.IDLE);
-
-        // Wait briefly for combat to end if we're fighting
-        if (Rs2Combat.inCombat()) {
-            log.info("Waiting for combat to end before logout...");
-            sleepUntil(() -> !Rs2Combat.inCombat(), 10000);
-        }
-
-        // Logout
-        Rs2Player.logout();
-        sleep(1000, 2000);
-
-        // Stop the script
-        shutdown();
-    }
-
     @Override
     public void shutdown() {
         log.info("Slayer script shutting down");
@@ -4143,6 +6299,8 @@ public class SlayerScript extends Script {
         // Note: We don't pick up cannon on shutdown - user may want to keep it
         resetTravelData();
         resetSkipState();
+        resetDeathRecoveryState();
+        resetHomeRejuvenationState();
         resetPohState();
         resetCannonState();
         initialSetupDone = false;

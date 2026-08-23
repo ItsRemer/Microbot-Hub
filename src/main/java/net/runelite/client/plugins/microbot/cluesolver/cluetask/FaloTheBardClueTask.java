@@ -58,7 +58,7 @@ public class FaloTheBardClueTask extends ClueTask {
         }
 
         log.info("Navigating to Falo the Bard's location: {}", location);
-        return Rs2Walker.walkTo(location, 1);
+        return travelTo(location, 1);
     }
 
     @Subscribe

@@ -85,6 +85,17 @@ public interface MWintertodtConfig extends Config {
     }
 
     @ConfigItem(
+            keyName = "SoloMode",
+            name = "Solo mode",
+            description = "Maintain rejuvenation potions and revive the pyromancer at the selected brazier.",
+            position = 6,
+            section = generalSection
+    )
+    default boolean soloMode() {
+        return true;
+    }
+
+    @ConfigItem(
             keyName = "Food",
             name = "Food",
             description = "Select the type of food to use",
@@ -149,6 +160,28 @@ public interface MWintertodtConfig extends Config {
     )
     default boolean rejuvenationPotions() {
         return false;
+    }
+
+    @ConfigItem(
+            keyName = "PotionRestockCount",
+            name = "Potion restock count",
+            description = "Number of rejuvenation potions to make after the last potion is consumed.",
+            position = 7,
+            section = foodSection
+    )
+    default int potionRestockCount() {
+        return 5;
+    }
+
+    @ConfigItem(
+            keyName = "HelpPyromancer",
+            name = "Help pyromancer",
+            description = "Use a rejuvenation potion on the incapacitated pyromancer at the selected brazier.",
+            position = 8,
+            section = foodSection
+    )
+    default boolean helpPyromancer() {
+        return true;
     }
 
     @ConfigItem(

@@ -6,6 +6,8 @@ public enum SlayerState {
     SKIPPING_TASK("Skipping Task"),
     BLOCKING_TASK("Blocking Task"),
     DETECTING_TASK("Detecting Task"),
+    RECOVERING_FROM_DEATH("Recovering from Death"),
+    RESTORING_AT_HOME("Restoring at Home"),
     RESTORING_AT_POH("Restoring at POH"),
     BANKING("Banking"),
     SWAPPING_SPELLBOOK("Swapping Spellbook"),

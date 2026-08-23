@@ -62,7 +62,7 @@ import java.util.stream.Collectors;
 )
 @Slf4j
 public class AIOFighterPlugin extends Plugin {
-    public static final String version = "2.2.0";
+    public static final String version = "2.2.1-nr";
     public static boolean needShopping = false;
     private static final String SET = "Set";
     private static final String CENTER_TILE = ColorUtil.wrapWithColorTag("Center Tile", JagexColors.MENU_TARGET);
@@ -465,9 +465,14 @@ public class AIOFighterPlugin extends Plugin {
     public void onHitsplatApplied(HitsplatApplied event){
         try {
             if (event.getActor() != Microbot.getClient().getLocalPlayer()) return;
-            final Hitsplat hitsplat = event.getHitsplat();
+            final Object hitsplat = event.getHitsplat();
 
-            if ((hitsplat.isMine()) && event.getActor().getInteracting() instanceof NPC && config.togglePrayer() && (config.prayerStyle() == PrayerStyle.LAZY_FLICK) || (config.prayerStyle() == PrayerStyle.PERFECT_LAZY_FLICK) || (config.prayerStyle() == PrayerStyle.MIXED_LAZY_FLICK)) {
+            if (isMineHitsplat(hitsplat)
+                    && event.getActor().getInteracting() instanceof NPC
+                    && config.togglePrayer()
+                    && (config.prayerStyle() == PrayerStyle.LAZY_FLICK
+                    || config.prayerStyle() == PrayerStyle.PERFECT_LAZY_FLICK
+                    || config.prayerStyle() == PrayerStyle.MIXED_LAZY_FLICK)) {
                 flickerScript.resetLastAttack(true);
                 Rs2Prayer.disableAllPrayers();
                 if (config.toggleQuickPray())
@@ -479,6 +484,25 @@ public class AIOFighterPlugin extends Plugin {
             log.info("AIO Fighter Plugin onHitsplatApplied Error: " + e.getMessage());
         }
     }
+
+    /**
+     * Near-Reality exposes Hitsplat as a class while upstream RuneLite exposes
+     * it as an interface. Reflective dispatch keeps this external plugin
+     * binary-compatible with either API shape.
+     */
+    private static boolean isMineHitsplat(Object hitsplat) {
+        if (hitsplat == null) {
+            return false;
+        }
+        try {
+            return Boolean.TRUE.equals(
+                    hitsplat.getClass().getMethod("isMine").invoke(hitsplat));
+        } catch (ReflectiveOperationException e) {
+            log.debug("Unable to inspect hitsplat ownership", e);
+            return false;
+        }
+    }
+
     @Subscribe
     public void onMenuOpened(MenuOpened event) {
         lastMenuOpenedPoint = Microbot.getClient().getMouseCanvasPosition();

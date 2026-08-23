@@ -54,7 +54,7 @@ public class AnagramClueTask extends ClueTask {
 
     private void walkToLocation() {
         log.info("Walking to location: {}", location);
-        boolean startedWalking = Rs2Walker.walkTo(location, 2);
+        boolean startedWalking = travelTo(location, 2);
         if (!startedWalking) {
             log.error("Failed to initiate walking to location: {}", location);
             completeTask(false);

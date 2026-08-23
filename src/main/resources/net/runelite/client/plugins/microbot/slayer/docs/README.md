@@ -71,6 +71,15 @@ An automated slayer plugin that handles the full slayer loop: getting tasks from
 | Auto Travel | Enabled | Automatically travel to slayer task location |
 | Slayer Master | Duradel | Which slayer master to get tasks from |
 | Get New Task | Enabled | Automatically get a new task when current task is complete |
+| Use NR Teleports | Enabled | Use Near-Reality teleports for task travel and banking |
+| Use Home Slayer Masters | Enabled | Get, skip, and block tasks using Slayer masters at League Home |
+| Stuck Logout | Enabled | Log out and stop Slayer after a detected stall or repeated script errors |
+| Stuck Timeout (Minutes) | 5 | Time without movement, XP, task, inventory, or equipment progress before logout |
+
+The watchdog also applies a three-times-timeout hard limit to a single
+non-combat state and to combat that produces no XP or task-count progress. It
+retries logout up to three times, then stops the Slayer script even if logout
+cannot be confirmed.
 
 ### Task Management
 
@@ -89,7 +98,21 @@ An automated slayer plugin that handles the full slayer loop: getting tasks from
 |---------|---------|-------------|
 | Auto Banking | Enabled | Automatically bank when supplies are low |
 | Food Threshold | 3 | Bank when food count drops below this amount (0 to disable) |
+| Fallback Food Amount | 20 | Food to withdraw when a task Inventory Setup is missing |
+| Fallback Melee Weapon | Dragon scimitar | Weapon to equip for setup-free melee tasks; task-specific weapons take priority |
 | Prayer Potion Threshold | 4 | Bank when prayer potion/super restore doses drop below this amount (0 to disable) |
+
+Task-specific protective equipment is enforced before travel. The plugin
+selects an available banked alternative for Slayer helmets, reflective and
+dragonfire shields, wyvern shields, Karuulm boots, cave lights, and similar
+requirements. Kurasks and Turoths use a banked leaf-bladed weapon instead of
+the fallback melee weapon. If no valid required item is available, the plugin
+remains safely at the bank.
+
+Dragon profiles prefer their configured super-antifire potion when one is
+available. If the bank has none, a Dragonfire shield or Anti-dragon shield is
+equipped instead. Anti-dragon shields are also accepted as the final fallback
+for Fossil Island and Skeletal wyverns on Near-Reality.
 
 ### POH (House)
 
@@ -109,13 +132,19 @@ An automated slayer plugin that handles the full slayer loop: getting tasks from
 | Attack Radius | 10 | Maximum tile distance to search for monsters |
 | Prioritize Superiors | Enabled | Always attack superior slayer monsters first when they spawn |
 | Eat at HP % | 50 | Eat food when health drops below this percentage |
-| Prayer Style | Off | Prayer management style: Off, Always On, Lazy Flick, Perfect Lazy Flick, Mixed Lazy Flick |
+| Prayer Style | Off | Prayer management style: Off, Always On, Lazy Flick, Perfect Lazy Flick, Mixed Lazy Flick, Perfect Flick |
 | Drink Prayer At | 20 | Drink prayer potion when prayer points drop below this amount |
 | Use Combat Potions | Disabled | Drink combat potions (attack, strength, defence, ranging, magic) |
 | Use Offensive Prayers | Disabled | Activate offensive prayers (Piety/Rigour/Augury) based on combat style |
 | Dodge AOE Attacks | Disabled | Automatically dodge AOE projectile attacks |
 | Hop When Crashed | Enabled | Hop worlds if no attackable targets found for 20 seconds |
 | Hop World List | Empty | Comma-separated list of worlds to hop to (e.g., `390,391,392`). Leave empty for random members world. |
+
+Protection flicks are timed for the NPC's attack launch, which is normally
+when its attack animation begins. Ranged and magic projectiles are therefore
+protected at launch rather than when they later reach the player. The flicker
+keeps prayer active when an NPC delays an expected attack and resynchronizes
+after the real melee hit or projectile launch is observed.
 
 ### Cannon
 

@@ -1,6 +1,5 @@
 package net.runelite.client.plugins.microbot.zulrah;
 
-import com.google.common.base.Preconditions;
 import com.google.inject.Provides;
 import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
@@ -15,7 +14,6 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.function.BiConsumer;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
@@ -42,6 +40,8 @@ import net.runelite.client.input.KeyManager;
 import net.runelite.client.plugins.Plugin;
 import net.runelite.client.plugins.PluginDescriptor;
 import net.runelite.client.plugins.microbot.PluginConstants;
+import net.runelite.client.plugins.microbot.zulrah.constants.ZulrahLocation;
+import net.runelite.client.plugins.microbot.zulrah.constants.ZulrahType;
 import net.runelite.client.plugins.microbot.zulrah.overlays.InstanceTimerOverlay;
 import net.runelite.client.plugins.microbot.zulrah.overlays.PhaseOverlay;
 import net.runelite.client.plugins.microbot.zulrah.overlays.PrayerHelperOverlay;
@@ -49,6 +49,7 @@ import net.runelite.client.plugins.microbot.zulrah.overlays.PrayerMarkerOverlay;
 import net.runelite.client.plugins.microbot.zulrah.overlays.SceneOverlay;
 import net.runelite.client.plugins.microbot.zulrah.rotationutils.RotationType;
 import net.runelite.client.plugins.microbot.zulrah.rotationutils.ZulrahData;
+import net.runelite.client.plugins.microbot.zulrah.rotationutils.ZulrahNpc;
 import net.runelite.client.plugins.microbot.zulrah.rotationutils.ZulrahPhase;
 import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.ui.overlay.infobox.Counter;
@@ -77,7 +78,7 @@ Refractored from OpenOSRS credit goes to Owain van Brakel for originally creatin
 public class ZulrahPlugin extends Plugin implements KeyListener
 {
 	private static final Logger log = LoggerFactory.getLogger(ZulrahPlugin.class);
-    public static final String version = "1.0.1";
+    public static final String version = "1.0.3";
 	@Inject
 	private Client client;
 	@Inject
@@ -105,6 +106,9 @@ public class ZulrahPlugin extends Plugin implements KeyListener
 	private int totalTicks = 0;
 	private RotationType currentRotation = null;
 	private List<RotationType> potentialRotations = new ArrayList<RotationType>();
+	private boolean phaseUpdatePending = false;
+	private int phaseUpdateWaitTicks = 0;
+	private ZulrahNpc phaseBeforeDive = null;
 	private final Map<LocalPoint, Integer> projectilesMap = new HashMap<LocalPoint, Integer>();
 	private final Map<GameObject, Integer> toxicCloudsMap = new HashMap<GameObject, Integer>();
 	private static boolean flipStandLocation = false;
@@ -115,19 +119,6 @@ public class ZulrahPlugin extends Plugin implements KeyListener
 	private Counter zulrahTotalTicksInfoBox;
 	public static final BufferedImage[] ZULRAH_IMAGES = new BufferedImage[3];
 	private static final BufferedImage CLOCK_ICON = ImageUtil.getResourceStreamFromClass(ZulrahPlugin.class, "clock.png");
-	private final BiConsumer<RotationType, RotationType> phaseTicksHandler = (current, potential) -> {
-		if (zulrahReset) 
-	{
-			phaseTicks = 38;
-		}
-		else
-		{
-			ZulrahPhase p = current != null ? getCurrentPhase((RotationType)((Object)current)) : getCurrentPhase((RotationType)((Object)potential));
-			Preconditions.checkNotNull(p, "Attempted to set phase ticks but current Zulrah phase was somehow null. Stage: " + stage);
-			phaseTicks = p.getAttributes().getPhaseTicks();
-		}
-	};
-
 	@Provides
 	ZulrahConfig provideConfig(ConfigManager configManager) 
 	{
@@ -166,6 +157,10 @@ public class ZulrahPlugin extends Plugin implements KeyListener
 		totalTicks = 0;
 		currentRotation = null;
 		potentialRotations.clear();
+		phaseUpdatePending = false;
+		phaseUpdateWaitTicks = 0;
+		phaseBeforeDive = null;
+		ZulrahLocation.resetCalibration();
 		projectilesMap.clear();
 		toxicCloudsMap.clear();
 		flipStandLocation = false;
@@ -240,6 +235,7 @@ public class ZulrahPlugin extends Plugin implements KeyListener
 	{
 			return;
 		}
+		resolvePendingPhase();
 		if (config.snakelingSetting() == ZulrahConfig.SnakelingSettings.ENTITY) 
 	{
 			snakelings.addAll(client.getNpcs().stream().filter(npc -> npc != null && npc.getName() != null && npc.getName().equalsIgnoreCase("snakeling") && npc.getCombatLevel() == 90).collect(Collectors.toList()));
@@ -253,6 +249,13 @@ public class ZulrahPlugin extends Plugin implements KeyListener
 		if (client.getGameState() != GameState.LOGGED_IN || zulrahNpc == null) 
 	{
 			return;
+		}
+		if (phaseUpdatePending && ++phaseUpdateWaitTicks >= 10)
+		{
+			log.warn("Timed out waiting for Zulrah to surface: stage={}, id={}, local={}",
+				stage, zulrahNpc.getId(), zulrahNpc.getLocalLocation());
+			phaseUpdatePending = false;
+			phaseBeforeDive = null;
 		}
 		++totalTicks;
 		if (attackTicks >= 0) 
@@ -284,34 +287,46 @@ public class ZulrahPlugin extends Plugin implements KeyListener
 			return;
 		}
 		NPC npc = (NPC)((Object)event.getActor());
-		if (npc.getName() != null && !npc.getName().equalsIgnoreCase("zulrah")) 
-	{
+		if (ZulrahType.valueOf(npc.getId()) == null)
+		{
 			return;
 		}
 		switch (npc.getAnimation()) 
 	{
 			case 5071:
 			{
+				ZulrahLocation.calibrate(npc.getLocalLocation());
 				zulrahNpc = npc;
+				phaseUpdatePending = false;
+				phaseUpdateWaitTicks = 0;
+				phaseBeforeDive = null;
 				instanceTimerOverlay.setTimer();
-				potentialRotations = RotationType.findPotentialRotations(npc, stage);
-				phaseTicksHandler.accept(currentRotation, potentialRotations.get(0));
+				updatePhase(npc, true);
 				log.debug("New Zulrah Encounter Started");
 				break;
 			}
 			case 5073:
 			{
+				phaseBeforeDive = ZulrahNpc.valueOf(npc, false);
 				++stage;
 				if (currentRotation == null) 
 	{
-					potentialRotations = RotationType.findPotentialRotations(npc, stage);
-					currentRotation = potentialRotations.size() == 1 ? potentialRotations.get(0) : null;
+					// Near Reality sends the dive animation before changing Zulrah's
+					// composition and location. Match once the surfaced state differs.
+					phaseUpdatePending = true;
+					phaseUpdateWaitTicks = 0;
 				}
-				phaseTicksHandler.accept(currentRotation, potentialRotations.get(0));
+				else
+				{
+					phaseUpdatePending = false;
+					phaseBeforeDive = null;
+					setPhaseTicks(currentRotation);
+				}
 				break;
 			}
 			case 5072:
 			{
+				resolvePendingPhase();
 				if (zulrahReset) 
 	{
 					zulrahReset = false;
@@ -320,6 +335,9 @@ public class ZulrahPlugin extends Plugin implements KeyListener
 				stage = -1;
 				currentRotation = null;
 				potentialRotations.clear();
+				phaseUpdatePending = false;
+				phaseUpdateWaitTicks = 0;
+				phaseBeforeDive = null;
 				snakelings.clear();
 				flipStandLocation = false;
 				flipPhasePrayer = false;
@@ -346,6 +364,62 @@ public class ZulrahPlugin extends Plugin implements KeyListener
 				reset();
 			}
 		}
+	}
+
+	private void resolvePendingPhase()
+	{
+		if (!phaseUpdatePending || zulrahNpc == null)
+		{
+			return;
+		}
+
+		final ZulrahNpc observed = ZulrahNpc.valueOf(zulrahNpc, false);
+		if (observed == null || observed.equals(phaseBeforeDive))
+		{
+			return;
+		}
+
+		if (updatePhase(zulrahNpc, false))
+		{
+			phaseUpdatePending = false;
+			phaseUpdateWaitTicks = 0;
+			phaseBeforeDive = null;
+		}
+	}
+
+	private boolean updatePhase(NPC npc, boolean logFailure)
+	{
+		final List<RotationType> matches = RotationType.findPotentialRotations(npc, stage);
+		if (matches.isEmpty())
+		{
+			if (logFailure)
+			{
+				log.warn("Unable to match Zulrah phase: stage={}, id={}, local={}", stage, npc.getId(), npc.getLocalLocation());
+			}
+			return false;
+		}
+
+		potentialRotations = matches;
+		currentRotation = matches.size() == 1 ? matches.get(0) : null;
+		setPhaseTicks(currentRotation != null ? currentRotation : matches.get(0));
+		return true;
+	}
+
+	private void setPhaseTicks(RotationType rotation)
+	{
+		if (zulrahReset)
+		{
+			phaseTicks = 38;
+			return;
+		}
+
+		final ZulrahPhase phase = getCurrentPhase(rotation);
+		if (phase == null)
+		{
+			log.warn("Unable to set Zulrah phase ticks: stage={}, rotation={}", stage, rotation);
+			return;
+		}
+		phaseTicks = phase.getAttributes().getPhaseTicks();
 	}
 
 	@Subscribe

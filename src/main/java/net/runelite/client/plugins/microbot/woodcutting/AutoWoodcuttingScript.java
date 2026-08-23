@@ -8,6 +8,7 @@ import net.runelite.api.coords.WorldPoint;
 import net.runelite.api.gameval.ItemID;
 import net.runelite.client.plugins.microbot.Microbot;
 import net.runelite.client.plugins.microbot.Script;
+import net.runelite.client.plugins.microbot.nearreality.NearRealityExternalPluginHooks;
 import net.runelite.client.plugins.microbot.api.tileobject.Rs2TileObjectCache;
 import net.runelite.client.plugins.microbot.api.tileobject.models.Rs2TileObjectModel;
 import net.runelite.client.plugins.microbot.util.antiban.Rs2Antiban;
@@ -16,6 +17,7 @@ import net.runelite.client.plugins.microbot.util.bank.Rs2Bank;
 import net.runelite.client.plugins.microbot.util.bank.enums.BankLocation;
 import net.runelite.client.plugins.microbot.util.combat.Rs2Combat;
 import net.runelite.client.plugins.microbot.util.equipment.Rs2Equipment;
+import net.runelite.client.plugins.microbot.util.gameobject.Rs2GameObject;
 import net.runelite.client.plugins.microbot.util.grounditem.LootingParameters;
 import net.runelite.client.plugins.microbot.util.grounditem.Rs2GroundItem;
 import net.runelite.client.plugins.microbot.util.inventory.InteractOrder;
@@ -23,6 +25,8 @@ import net.runelite.client.plugins.microbot.util.inventory.Rs2Inventory;
 import net.runelite.client.plugins.microbot.util.inventory.Rs2LogBasket;
 import net.runelite.client.plugins.microbot.util.keyboard.Rs2Keyboard;
 import net.runelite.client.plugins.microbot.util.math.Rs2Random;
+import net.runelite.client.plugins.microbot.util.npc.Rs2Npc;
+import net.runelite.client.plugins.microbot.util.npc.Rs2NpcModel;
 import net.runelite.client.plugins.microbot.util.player.Rs2Player;
 import net.runelite.client.plugins.microbot.util.skills.fletching.Rs2Fletching;
 import net.runelite.client.plugins.microbot.util.tile.Rs2Tile;
@@ -70,6 +74,8 @@ public class AutoWoodcuttingScript extends Script {
             WoodcuttingTree.MAGIC,
             WoodcuttingTree.REDWOOD
     );
+    private static final int LOCAL_BANK_SEARCH_RADIUS = 50;
+    private static final long BANK_RETRY_DELAY_MS = 1_500L;
     private static WorldPoint returnPoint;
     public volatile boolean cannotLightFire = false;
     WoodcuttingScriptState woodcuttingScriptState = WoodcuttingScriptState.WOODCUTTING;
@@ -78,6 +84,7 @@ public class AutoWoodcuttingScript extends Script {
     public int currentLogBasketCount = -1;
     private WoodcuttingTree activeTree = WoodcuttingTree.TREE;
     private ResourceLocationOption activeLocation;
+    private long nextBankAttemptAt;
     @Inject
     public AutoWoodcuttingScript(AutoWoodcuttingPlugin plugin) {
         this.plugin = plugin;
@@ -259,12 +266,12 @@ public class AutoWoodcuttingScript extends Script {
             return true;
         }
 
-        if (!Rs2Inventory.hasItem("axe")) {
-            if (!Rs2Equipment.isWearing("axe")) {
-                Microbot.showMessage("Unable to find axe in inventory/equipped");
-                shutdown();
-                return true;
-            }
+        boolean hasPhysicalAxe = Rs2Inventory.hasItem("axe")
+                || Rs2Equipment.isWearing("axe");
+        if (!NearRealityExternalPluginHooks.applyWintertodtAxeLessRelic(hasPhysicalAxe)) {
+            Microbot.showMessage("Unable to find axe in inventory/equipped and the axe-less relic is disabled");
+            shutdown();
+            return true;
         }
 
         if (woodcuttingScriptState != WoodcuttingScriptState.RESETTING &&
@@ -349,8 +356,25 @@ public class AutoWoodcuttingScript extends Script {
     }
 
     private boolean handleBanking(AutoWoodcuttingConfig config) {
-        BankLocation nearestBank = Rs2Bank.getNearestBank();
-        boolean isBankOpen = Rs2Bank.isNearBank(nearestBank, 8) ? Rs2Bank.openBank() : Rs2Bank.walkToBankAndUseBank(nearestBank);
+        long now = System.currentTimeMillis();
+        if (now < nextBankAttemptAt) {
+            return false;
+        }
+        nextBankAttemptAt = now + BANK_RETRY_DELAY_MS;
+
+        Boolean localBankOpened = openSceneBank();
+        boolean isBankOpen;
+        if (localBankOpened != null) {
+            isBankOpen = localBankOpened;
+        } else {
+            BankLocation nearestBank = Rs2Bank.getNearestBank();
+            if (nearestBank == null) {
+                return false;
+            }
+            isBankOpen = Rs2Bank.isNearBank(nearestBank, 8)
+                    ? Rs2Bank.openBank()
+                    : Rs2Bank.walkToBankAndUseBank(nearestBank);
+        }
         if (!isBankOpen || !Rs2Bank.isOpen()) return false;
 
         // empty log basket first if we have one
@@ -366,7 +390,54 @@ public class AutoWoodcuttingScript extends Script {
         sleepUntil(() -> !Rs2Bank.isOpen());
 
         Rs2Walker.walkTo(getReturnPoint(config));
+        nextBankAttemptAt = 0L;
         return true;
+    }
+
+    /**
+     * Uses a bank that is already loaded in the scene before consulting the global
+     * OSRS bank catalog. Private servers can relocate familiar areas, so a live
+     * bank object or banker is more reliable than a catalog coordinate.
+     *
+     * @return {@code null} when no local bank is loaded, otherwise whether it opened
+     */
+    private Boolean openSceneBank() {
+        WorldPoint playerLocation = Rs2Player.getWorldLocation();
+        if (playerLocation == null) {
+            return false;
+        }
+
+        GameObject bankObject = Rs2GameObject.findBank(LOCAL_BANK_SEARCH_RADIUS);
+        Rs2NpcModel banker = Rs2Npc.getBankerNPC();
+
+        WorldPoint bankObjectLocation = bankObject == null ? null : bankObject.getWorldLocation();
+        WorldPoint bankerLocation = banker == null ? null : banker.getWorldLocation();
+        int bankObjectDistance = bankObjectLocation == null
+                ? Integer.MAX_VALUE
+                : playerLocation.distanceTo(bankObjectLocation);
+        int bankerDistance = bankerLocation == null
+                ? Integer.MAX_VALUE
+                : playerLocation.distanceTo(bankerLocation);
+
+        if (bankerDistance > LOCAL_BANK_SEARCH_RADIUS) {
+            bankerLocation = null;
+            bankerDistance = Integer.MAX_VALUE;
+        }
+
+        WorldPoint localBankLocation = bankObjectDistance <= bankerDistance
+                ? bankObjectLocation
+                : bankerLocation;
+        int localBankDistance = Math.min(bankObjectDistance, bankerDistance);
+        if (localBankLocation == null || localBankDistance == Integer.MAX_VALUE) {
+            return null;
+        }
+
+        log.info("Using scene bank at {} ({} tiles away)", localBankLocation, localBankDistance);
+        if (localBankDistance > 8 && !Rs2Walker.walkTo(localBankLocation, 4)) {
+            return false;
+        }
+
+        return Rs2Bank.openBank();
     }
 
     private boolean handleLooting(AutoWoodcuttingConfig config)
@@ -667,6 +738,7 @@ public class AutoWoodcuttingScript extends Script {
         returnPoint = null;
         initialPlayerLocation = null;
         hasAutoHopMessageShown = false;
+        nextBankAttemptAt = 0L;
         Rs2Antiban.resetAntibanSettings();
         activeLocation = null;
     }

@@ -1,6 +1,7 @@
 package net.runelite.client.plugins.microbot.zulrah.rotationutils;
 
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import net.runelite.api.NPC;
 import net.runelite.client.plugins.microbot.zulrah.constants.ZulrahLocation;
 import net.runelite.client.plugins.microbot.zulrah.constants.ZulrahType;
@@ -31,9 +32,17 @@ public final class ZulrahNpc
 		}
 	}
 
+	@Nullable
 	public static ZulrahNpc valueOf(NPC zulrah, boolean jad)
 	{
-		return new ZulrahNpc(ZulrahType.valueOf(zulrah.getId()), ZulrahLocation.valueOf(zulrah.getLocalLocation()), jad);
+		if (zulrah == null)
+		{
+			return null;
+		}
+
+		final ZulrahType type = ZulrahType.valueOf(zulrah.getId());
+		final ZulrahLocation location = ZulrahLocation.valueOf(zulrah.getLocalLocation());
+		return type == null || location == null ? null : new ZulrahNpc(type, location, jad);
 	}
 
 	@Nonnull

@@ -113,6 +113,10 @@ public class SlayerDodgeScript extends Script {
         }
     }
 
+    public void clearProjectiles() {
+        projectiles.clear();
+    }
+
     @Override
     public void shutdown() {
         projectiles.clear();

@@ -10,6 +10,7 @@ The Motherload Mine Bot automates the complete Motherlode Mine workflow:
 - **Intelligent Navigation**: Moves between upper and lower levels efficiently
 - **Inventory Management**: Handles full inventory scenarios and banking
 - **Equipment Detection**: Automatically detects and uses your pickaxe
+- **Near-Reality Crystal Pickaxe Relic**: Mines without a pickaxe in your inventory or equipment
 - **Anti-ban Features**: Built-in randomization and human-like behavior
 
 ## ✨ Features
@@ -31,13 +32,13 @@ The Motherload Mine Bot automates the complete Motherlode Mine workflow:
 
 ### Prerequisites
 - **Mining Level**: 30+ (required for Motherlode Mine access)
-- **Equipment**: Any pickaxe (higher tier recommended for efficiency)
+- **Equipment**: Any pickaxe, unless Near-Reality's Crystal Pickaxe Relic option is enabled
 - **Inventory**: Empty inventory slots for paydirt collection
 - **Location**: Start at the Motherlode Mine (Falador)
 
 ### Quick Setup
 1. **Navigate to Motherlode Mine**: Go to the mining site in Falador
-2. **Equip Pickaxe**: Ensure you have a pickaxe equipped or in inventory
+2. **Configure Pickaxe**: Equip or carry a pickaxe, or enable **Crystal Pickaxe Relic** on Near-Reality
 3. **Configure Settings**: Adjust settings through the plugin configuration
 5. **Enable Plugin**: Toggle the Motherload Mine plugin in the plugin panel
 5. **Start Mining**: The bot will begin automatically mining paydirt
