@@ -52,13 +52,13 @@ import org.slf4j.LoggerFactory;
 	tags = {"toa", "tombs of amascut", "akkha", "baba", "kephri", "zebak", "wardens", "prayer", "near reality"},
 	authors = {"elite", "Codex"},
 	version = ToaHelperPlugin.version,
-	minClientVersion = "2.6.20",
+	minClientVersion = "2.6.14",
 	enabledByDefault = PluginConstants.DEFAULT_ENABLED,
 	isExternal = PluginConstants.IS_EXTERNAL
 )
 public class ToaHelperPlugin extends Plugin
 {
-	public static final String version = "1.0.0";
+	public static final String version = "1.0.1";
 
 	private static final Logger log = LoggerFactory.getLogger(ToaHelperPlugin.class);
 	private static final int CYCLES_PER_TICK = 30;
