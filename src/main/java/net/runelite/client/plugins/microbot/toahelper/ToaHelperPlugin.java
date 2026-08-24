@@ -64,7 +64,7 @@ import org.slf4j.LoggerFactory;
 )
 public class ToaHelperPlugin extends Plugin
 {
-	public static final String version = "1.0.3";
+	public static final String version = "1.0.4";
 
 	private static final Logger log = LoggerFactory.getLogger(ToaHelperPlugin.class);
 	private static final int CYCLES_PER_TICK = 30;
@@ -608,10 +608,10 @@ public class ToaHelperPlugin extends Plugin
 		switch (nextWardenSlam)
 		{
 			case RIGHT:
-				safeX = wardenArenaCenterX - 128;
+				safeX = wardenArenaCenterX + 128;
 				break;
 			case LEFT:
-				safeX = wardenArenaCenterX + 128;
+				safeX = wardenArenaCenterX - 128;
 				break;
 			case MIDDLE:
 				safeX = wardenArenaCenterX;
