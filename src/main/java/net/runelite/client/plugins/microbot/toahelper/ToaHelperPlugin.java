@@ -6,7 +6,6 @@ import java.awt.Rectangle;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -15,7 +14,10 @@ import java.util.Map;
 import java.util.Set;
 import javax.inject.Inject;
 import net.runelite.api.Actor;
+import net.runelite.api.Animation;
 import net.runelite.api.Client;
+import net.runelite.api.DynamicObject;
+import net.runelite.api.GameObject;
 import net.runelite.api.GameState;
 import net.runelite.api.GraphicsObject;
 import net.runelite.api.MenuAction;
@@ -23,9 +25,11 @@ import net.runelite.api.NPC;
 import net.runelite.api.Player;
 import net.runelite.api.Prayer;
 import net.runelite.api.Projectile;
+import net.runelite.api.Renderable;
 import net.runelite.api.Skill;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.events.AnimationChanged;
+import net.runelite.api.events.GameObjectSpawned;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.GraphicChanged;
@@ -60,10 +64,17 @@ import org.slf4j.LoggerFactory;
 )
 public class ToaHelperPlugin extends Plugin
 {
-	public static final String version = "1.0.2";
+	public static final String version = "1.0.3";
 
 	private static final Logger log = LoggerFactory.getLogger(ToaHelperPlugin.class);
 	private static final int CYCLES_PER_TICK = 30;
+	private static final int AKKHA_GLOW_ANIMATION = 9759;
+	private static final int AKKHA_GLOW_BURN = 45868;
+	private static final int AKKHA_GLOW_LIGHTNING = 45869;
+	private static final int AKKHA_GLOW_FREEZE = 45870;
+	private static final int AKKHA_GLOW_DARKNESS = 45871;
+	private static final int WARDEN_SAFE_LINE_LENGTH = 9;
+	private static final int WARDEN_SAFE_LINE_Y_OFFSET = 7 * 128;
 	private static final Color DANGER = new Color(255, 45, 45);
 	private static final Color SAFE = new Color(30, 255, 100);
 	private static final Color TARGET = new Color(60, 210, 255);
@@ -101,16 +112,15 @@ public class ToaHelperPlugin extends Plugin
 	private volatile List<ToaSceneMarker> sceneMarkers = Collections.emptyList();
 
 	private ToaPrayerStyle lastProjectilePrayer = ToaPrayerStyle.NONE;
-	private GraphicBatch akkhaMemoryBatch;
-	private GraphicBatch wardenSlamBatch;
 	private ToaSceneMarker wardenSafeLine;
+	private WardenSlamDirection nextWardenSlam = WardenSlamDirection.RIGHT;
 	private boolean running;
 	private int tick;
 	private int warningUntilTick = -1;
 	private int lastAkkhaMemoryTick = -1;
-	private int lastWardenSlamAnimation = -1;
-	private int lastWardenSlamAnimationTick = -1;
-	private int wardenSafeLineUntilTick = -1;
+	private int wardenArenaCenterX = Integer.MIN_VALUE;
+	private int wardenArenaCenterY = Integer.MIN_VALUE;
+	private int wardenArenaWorldView = -1;
 
 	@Provides
 	ToaHelperConfig provideConfig(ConfigManager configManager)
@@ -273,8 +283,8 @@ public class ToaHelperPlugin extends Plugin
 			lastAnimation, npc.getPoseAnimation(), actorName(npc.getInteracting()));
 		if (room == ToaBossRoom.WARDENS && isWarden(npc) && isWardenSlamAnimation(lastAnimation))
 		{
-			lastWardenSlamAnimation = lastAnimation;
-			lastWardenSlamAnimationTick = client.getTickCount();
+			refreshWardenArena(npc);
+			advanceWardenSlamPrediction(lastAnimation);
 		}
 		handleAnimation(room, lastAnimation);
 	}
@@ -292,6 +302,34 @@ public class ToaHelperPlugin extends Plugin
 	}
 
 	@Subscribe
+	public void onGameObjectSpawned(GameObjectSpawned event)
+	{
+		if (room != ToaBossRoom.AKKHA || !config.akkha())
+		{
+			return;
+		}
+
+		final GameObject gameObject = event.getGameObject();
+		if (gameObject == null || !isAkkhaGlowObject(gameObject.getId()))
+		{
+			return;
+		}
+
+		final Renderable renderable = gameObject.getRenderable();
+		if (!(renderable instanceof DynamicObject))
+		{
+			return;
+		}
+		final Animation animation = ((DynamicObject) renderable).getAnimation();
+		if (animation == null || animation.getId() != AKKHA_GLOW_ANIMATION)
+		{
+			return;
+		}
+
+		recordAkkhaMemoryGlow(gameObject.getId(), gameObject.getLocalLocation());
+	}
+
+	@Subscribe
 	public void onGraphicsObjectCreated(GraphicsObjectCreated event)
 	{
 		if (room == ToaBossRoom.NONE || !isRoomEnabled(room))
@@ -306,14 +344,9 @@ public class ToaHelperPlugin extends Plugin
 		}
 
 		final int id = graphicsObject.getId();
-		if (room == ToaBossRoom.AKKHA && isAkkhaMemoryGraphic(id))
+		if (room == ToaBossRoom.AKKHA && isAkkhaMemoryImpactGraphic(id))
 		{
-			recordAkkhaMemoryGraphic(id, graphicsObject.getLocation());
-			return;
-		}
-		if (room == ToaBossRoom.WARDENS && isWardenFloorGraphic(id))
-		{
-			recordWardenFloorGraphic(id, graphicsObject.getLocation());
+			// These are impact-time graphics. The numbered guide is deliberately driven by the earlier floor glows.
 			return;
 		}
 
@@ -500,10 +533,21 @@ public class ToaHelperPlugin extends Plugin
 
 	private void refreshWardens(List<NPC> npcs)
 	{
+		for (NPC npc : npcs)
+		{
+			if (npc.getId() == 11761 || npc.getId() == 11762)
+			{
+				refreshWardenArena(npc);
+				break;
+			}
+		}
+
 		if (containsNpcRange(npcs, 11759, 11764))
 		{
 			phase = containsNpc(npcs, 11763, 11764) ? "P3 charging" : "P3/P4";
-			setBaselineInstruction("Read the floor slam; kill red skulls during energy siphons");
+			setBaselineInstruction(phase.equals("P3 charging")
+				? "Kill red skulls; the green line shows where slamming resumes"
+				: "Move toward the green line before the next floor slam");
 		}
 		else if (containsNpcRange(npcs, 11753, 11758))
 		{
@@ -515,6 +559,71 @@ public class ToaHelperPlugin extends Plugin
 			phase = "P1";
 			setBaselineInstruction("Charge the chosen Warden while avoiding obelisk bombs and windmill beams");
 		}
+	}
+
+	private void refreshWardenArena(NPC warden)
+	{
+		final LocalPoint location = warden.getLocalLocation();
+		if (location == null)
+		{
+			return;
+		}
+
+		final int centerX = location.getX();
+		final int centerY = location.getY() + WARDEN_SAFE_LINE_Y_OFFSET;
+		final int worldView = location.getWorldView();
+		if (centerX == wardenArenaCenterX && centerY == wardenArenaCenterY
+			&& worldView == wardenArenaWorldView && wardenSafeLine != null)
+		{
+			return;
+		}
+
+		wardenArenaCenterX = centerX;
+		wardenArenaCenterY = centerY;
+		wardenArenaWorldView = worldView;
+		updateWardenSafeLine("arena detected");
+	}
+
+	private void advanceWardenSlamPrediction(int currentAnimation)
+	{
+		final WardenSlamDirection current = WardenSlamDirection.fromAnimation(currentAnimation);
+		if (current == null)
+		{
+			return;
+		}
+
+		nextWardenSlam = current.next();
+		updateWardenSafeLine("after animation " + currentAnimation);
+		showWarning("NEXT SLAM: move toward the green line", 6);
+	}
+
+	private void updateWardenSafeLine(String reason)
+	{
+		if (wardenArenaCenterX == Integer.MIN_VALUE || wardenArenaCenterY == Integer.MIN_VALUE)
+		{
+			return;
+		}
+
+		final int safeX;
+		switch (nextWardenSlam)
+		{
+			case RIGHT:
+				safeX = wardenArenaCenterX - 128;
+				break;
+			case LEFT:
+				safeX = wardenArenaCenterX + 128;
+				break;
+			case MIDDLE:
+				safeX = wardenArenaCenterX;
+				break;
+			default:
+				return;
+		}
+
+		final LocalPoint lineCenter = new LocalPoint(safeX, wardenArenaCenterY, wardenArenaWorldView);
+		wardenSafeLine = new ToaSceneMarker(lineCenter, "NEXT", SAFE, 1, WARDEN_SAFE_LINE_LENGTH);
+		trace("WARDEN_NEXT_SLAM attack={} safeLine={} height={} reason={}", nextWardenSlam,
+			lineCenter, WARDEN_SAFE_LINE_LENGTH, reason);
 	}
 
 	private void refreshIncomingProjectile()
@@ -619,18 +728,6 @@ public class ToaHelperPlugin extends Plugin
 				{
 					setRecommendation(ToaPrayerStyle.MAGIC, "Warden magic animation");
 				}
-				else if (animation == 9674 || animation == 9675)
-				{
-					showWarning("FLOOR SLAM: stand on the green safe line", 4);
-				}
-				else if (animation == 9676 || animation == 9677)
-				{
-					showWarning("FLOOR SLAM: stand on the green safe line", 4);
-				}
-				else if (animation == 9678 || animation == 9679)
-				{
-					showWarning("FLOOR SLAM: stand on the green centre line", 4);
-				}
 				else if (animation == 9681 || animation == 9682)
 				{
 					showWarning("ENERGY SIPHON: kill the red skulls", 7);
@@ -649,7 +746,7 @@ public class ToaHelperPlugin extends Plugin
 		{
 			addAkkhaMemoryMarkers(next);
 		}
-		else if (room == ToaBossRoom.WARDENS && wardenSafeLine != null && tick <= wardenSafeLineUntilTick)
+		else if (room == ToaBossRoom.WARDENS && wardenSafeLine != null)
 		{
 			next.add(wardenSafeLine);
 		}
@@ -735,129 +832,54 @@ public class ToaHelperPlugin extends Plugin
 		sceneMarkers = Collections.unmodifiableList(next);
 	}
 
-	private void recordAkkhaMemoryGraphic(int id, LocalPoint location)
+	private void recordAkkhaMemoryGlow(int id, LocalPoint symbolLocation)
 	{
 		final int eventTick = client.getTickCount();
-		if (akkhaMemoryBatch != null && akkhaMemoryBatch.tick != eventTick)
+		if (lastAkkhaMemoryTick < 0 || eventTick - lastAkkhaMemoryTick > 8 || akkhaMemorySteps.size() >= 4)
 		{
-			finishAkkhaMemoryBatch();
+			akkhaMemorySteps.clear();
 		}
-		if (akkhaMemoryBatch == null)
-		{
-			akkhaMemoryBatch = new GraphicBatch(eventTick, -1);
-		}
-		akkhaMemoryBatch.add(id, location);
-	}
 
-	private void recordWardenFloorGraphic(int id, LocalPoint location)
-	{
-		final int eventTick = client.getTickCount();
-		if (wardenSlamBatch != null && wardenSlamBatch.tick != eventTick)
+		final int dx;
+		final int dy;
+		switch (id)
 		{
-			finishWardenSlamBatch();
+			case AKKHA_GLOW_DARKNESS:
+				dx = -1;
+				dy = -1;
+				break;
+			case AKKHA_GLOW_BURN:
+				dx = 1;
+				dy = -1;
+				break;
+			case AKKHA_GLOW_LIGHTNING:
+				dx = -1;
+				dy = 1;
+				break;
+			case AKKHA_GLOW_FREEZE:
+				dx = 1;
+				dy = 1;
+				break;
+			default:
+				return;
 		}
-		if (wardenSlamBatch == null)
-		{
-			final int animation = eventTick - lastWardenSlamAnimationTick <= 1
-				? lastWardenSlamAnimation : -1;
-			wardenSlamBatch = new GraphicBatch(eventTick, animation);
-		}
-		wardenSlamBatch.add(id, location);
+
+		final int order = akkhaMemorySteps.size() + 1;
+		final LocalPoint standTile = symbolLocation.plus(dx * 128, dy * 128);
+		akkhaMemorySteps.add(new AkkhaMemoryStep(order, standTile));
+		lastAkkhaMemoryTick = eventTick;
+		showWarning("MEMORY BLAST: follow the numbered green stand tiles", 20);
+		trace("AKKHA_MEMORY_GLOW order={} element={} symbol={} standTile={}", order,
+			akkhaElementName(id), symbolLocation, standTile);
 	}
 
 	private void finalizePendingGuidance()
 	{
-		if (akkhaMemoryBatch != null && akkhaMemoryBatch.tick < tick)
-		{
-			finishAkkhaMemoryBatch();
-		}
-		if (wardenSlamBatch != null && wardenSlamBatch.tick < tick)
-		{
-			finishWardenSlamBatch();
-		}
 		if (lastAkkhaMemoryTick >= 0 && tick > lastAkkhaMemoryTick + 20)
 		{
 			akkhaMemorySteps.clear();
 			lastAkkhaMemoryTick = -1;
 		}
-		if (tick > wardenSafeLineUntilTick)
-		{
-			wardenSafeLine = null;
-		}
-	}
-
-	private void finishAkkhaMemoryBatch()
-	{
-		final GraphicBatch batch = akkhaMemoryBatch;
-		akkhaMemoryBatch = null;
-		if (batch == null || batch.ids.size() != 3)
-		{
-			return;
-		}
-
-		int safeElement = -1;
-		for (int id = 2256; id <= 2259; id++)
-		{
-			if (!batch.ids.contains(id))
-			{
-				safeElement = id;
-				break;
-			}
-		}
-		if (safeElement == -1)
-		{
-			return;
-		}
-
-		if (lastAkkhaMemoryTick < 0 || batch.tick - lastAkkhaMemoryTick > 8 || akkhaMemorySteps.size() >= 4)
-		{
-			akkhaMemorySteps.clear();
-		}
-
-		final int centerX = (batch.minX + batch.maxX) / 2;
-		final int centerY = (batch.minY + batch.maxY) / 2;
-		final int standX = centerX + (safeElement == 2256 || safeElement == 2257 ? 64 : -64);
-		final int standY = centerY + (safeElement == 2257 || safeElement == 2258 ? 64 : -64);
-		final int order = akkhaMemorySteps.size() + 1;
-		final LocalPoint standTile = new LocalPoint(standX, standY, batch.worldView);
-		akkhaMemorySteps.add(new AkkhaMemoryStep(order, standTile));
-		lastAkkhaMemoryTick = batch.tick;
-		showWarning("MEMORY BLAST: follow the numbered green stand tiles", 20);
-		trace("AKKHA_MEMORY order={} safe={} tile={} observed={}", order, akkhaElementName(safeElement),
-			standTile, batch.ids);
-	}
-
-	private void finishWardenSlamBatch()
-	{
-		final GraphicBatch batch = wardenSlamBatch;
-		wardenSlamBatch = null;
-		if (batch == null || !isWardenSlamAnimation(batch.animation) || batch.xs.isEmpty())
-		{
-			return;
-		}
-
-		final int safeX;
-		if (batch.animation == 9674 || batch.animation == 9675)
-		{
-			safeX = batch.minX - 128;
-		}
-		else if (batch.animation == 9676 || batch.animation == 9677)
-		{
-			safeX = batch.maxX + 128;
-		}
-		else
-		{
-			safeX = findMissingCenterCoordinate(batch.xs, batch.minX, batch.maxX);
-		}
-
-		final int centerY = (batch.minY + batch.maxY) / 2;
-		final int lineHeight = Math.max(1, (batch.maxY - batch.minY) / 128 + 1);
-		final LocalPoint lineCenter = new LocalPoint(safeX, centerY, batch.worldView);
-		wardenSafeLine = new ToaSceneMarker(lineCenter, "SAFE", SAFE, 1, lineHeight);
-		wardenSafeLineUntilTick = batch.tick + 4;
-		showWarning("FLOOR SLAM: stand anywhere on the green safe line", 4);
-		trace("WARDEN_SAFE_LINE animation={} tile={} height={} hazardX={}..{}", batch.animation,
-			lineCenter, lineHeight, batch.minX, batch.maxX);
 	}
 
 	private void addAkkhaMemoryMarkers(List<ToaSceneMarker> markers)
@@ -884,49 +906,31 @@ public class ToaHelperPlugin extends Plugin
 		}
 	}
 
-	private static int findMissingCenterCoordinate(Set<Integer> coordinates, int min, int max)
-	{
-		final List<Integer> sorted = new ArrayList<>(coordinates);
-		Collections.sort(sorted);
-		int largestGap = 0;
-		int safeCoordinate = (min + max) / 2;
-		for (int index = 1; index < sorted.size(); index++)
-		{
-			final int gap = sorted.get(index) - sorted.get(index - 1);
-			if (gap > largestGap)
-			{
-				largestGap = gap;
-				safeCoordinate = (sorted.get(index) + sorted.get(index - 1)) / 2;
-			}
-		}
-		return safeCoordinate;
-	}
-
 	private static String akkhaElementName(int id)
 	{
 		switch (id)
 		{
-			case 2256:
-				return "Lightning";
-			case 2257:
-				return "Darkness";
-			case 2258:
+			case AKKHA_GLOW_BURN:
 				return "Burn";
-			case 2259:
+			case AKKHA_GLOW_LIGHTNING:
+				return "Lightning";
+			case AKKHA_GLOW_FREEZE:
 				return "Freeze";
+			case AKKHA_GLOW_DARKNESS:
+				return "Darkness";
 			default:
 				return "Unknown";
 		}
 	}
 
-	private static boolean isAkkhaMemoryGraphic(int id)
+	private static boolean isAkkhaGlowObject(int id)
 	{
-		return id >= 2256 && id <= 2259;
+		return id >= AKKHA_GLOW_BURN && id <= AKKHA_GLOW_DARKNESS;
 	}
 
-	private static boolean isWardenFloorGraphic(int id)
+	private static boolean isAkkhaMemoryImpactGraphic(int id)
 	{
-		return id >= 2220 && id <= 2223;
+		return id >= 2256 && id <= 2259;
 	}
 
 	private static boolean isWardenSlamAnimation(int animation)
@@ -1188,13 +1192,12 @@ public class ToaHelperPlugin extends Plugin
 	private void resetPositiveGuidance()
 	{
 		akkhaMemorySteps.clear();
-		akkhaMemoryBatch = null;
-		wardenSlamBatch = null;
 		wardenSafeLine = null;
+		nextWardenSlam = WardenSlamDirection.RIGHT;
 		lastAkkhaMemoryTick = -1;
-		lastWardenSlamAnimation = -1;
-		lastWardenSlamAnimationTick = -1;
-		wardenSafeLineUntilTick = -1;
+		wardenArenaCenterX = Integer.MIN_VALUE;
+		wardenArenaCenterY = Integer.MIN_VALUE;
+		wardenArenaWorldView = -1;
 	}
 
 	private void resetEncounter()
@@ -1284,6 +1287,44 @@ public class ToaHelperPlugin extends Plugin
 		return room != ToaBossRoom.NONE && isRoomEnabled(room);
 	}
 
+	private enum WardenSlamDirection
+	{
+		RIGHT,
+		LEFT,
+		MIDDLE;
+
+		private static WardenSlamDirection fromAnimation(int animation)
+		{
+			if (animation == 9674 || animation == 9675)
+			{
+				return RIGHT;
+			}
+			if (animation == 9676 || animation == 9677)
+			{
+				return LEFT;
+			}
+			if (animation == 9678 || animation == 9679)
+			{
+				return MIDDLE;
+			}
+			return null;
+		}
+
+		private WardenSlamDirection next()
+		{
+			switch (this)
+			{
+				case RIGHT:
+					return LEFT;
+				case LEFT:
+					return MIDDLE;
+				case MIDDLE:
+				default:
+					return RIGHT;
+			}
+		}
+	}
+
 	private static final class IncomingProjectile
 	{
 		private final ToaPrayerStyle style;
@@ -1320,33 +1361,4 @@ public class ToaHelperPlugin extends Plugin
 		}
 	}
 
-	private static final class GraphicBatch
-	{
-		private final int tick;
-		private final int animation;
-		private final Set<Integer> ids = new HashSet<>();
-		private final Set<Integer> xs = new HashSet<>();
-		private int minX = Integer.MAX_VALUE;
-		private int maxX = Integer.MIN_VALUE;
-		private int minY = Integer.MAX_VALUE;
-		private int maxY = Integer.MIN_VALUE;
-		private int worldView;
-
-		private GraphicBatch(int tick, int animation)
-		{
-			this.tick = tick;
-			this.animation = animation;
-		}
-
-		private void add(int id, LocalPoint location)
-		{
-			ids.add(id);
-			xs.add(location.getX());
-			minX = Math.min(minX, location.getX());
-			maxX = Math.max(maxX, location.getX());
-			minY = Math.min(minY, location.getY());
-			maxY = Math.max(maxY, location.getY());
-			worldView = location.getWorldView();
-		}
-	}
 }
