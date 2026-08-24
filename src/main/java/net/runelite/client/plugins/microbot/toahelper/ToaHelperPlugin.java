@@ -64,7 +64,7 @@ import org.slf4j.LoggerFactory;
 )
 public class ToaHelperPlugin extends Plugin
 {
-	public static final String version = "1.0.4";
+	public static final String version = "1.0.5";
 
 	private static final Logger log = LoggerFactory.getLogger(ToaHelperPlugin.class);
 	private static final int CYCLES_PER_TICK = 30;
@@ -113,7 +113,7 @@ public class ToaHelperPlugin extends Plugin
 
 	private ToaPrayerStyle lastProjectilePrayer = ToaPrayerStyle.NONE;
 	private ToaSceneMarker wardenSafeLine;
-	private WardenSlamDirection nextWardenSlam = WardenSlamDirection.RIGHT;
+	private WardenSafeSide nextWardenSafeSide = WardenSafeSide.RIGHT;
 	private boolean running;
 	private int tick;
 	private int warningUntilTick = -1;
@@ -586,13 +586,15 @@ public class ToaHelperPlugin extends Plugin
 
 	private void advanceWardenSlamPrediction(int currentAnimation)
 	{
-		final WardenSlamDirection current = WardenSlamDirection.fromAnimation(currentAnimation);
-		if (current == null)
+		final WardenSafeSide currentSafeSide = WardenSafeSide.fromAnimation(currentAnimation);
+		if (currentSafeSide == null)
 		{
 			return;
 		}
 
-		nextWardenSlam = current.next();
+		// Slam animations arrive with the current floor hit. Advance the known
+		// right -> left -> middle pattern so the line guides the following hit.
+		nextWardenSafeSide = currentSafeSide.next();
 		updateWardenSafeLine("after animation " + currentAnimation);
 		showWarning("NEXT SLAM: move toward the green line", 6);
 	}
@@ -605,13 +607,14 @@ public class ToaHelperPlugin extends Plugin
 		}
 
 		final int safeX;
-		switch (nextWardenSlam)
+		switch (nextWardenSafeSide)
 		{
 			case RIGHT:
-				safeX = wardenArenaCenterX + 128;
+				// With the player facing the Warden, screen-right is local -X.
+				safeX = wardenArenaCenterX - 128;
 				break;
 			case LEFT:
-				safeX = wardenArenaCenterX - 128;
+				safeX = wardenArenaCenterX + 128;
 				break;
 			case MIDDLE:
 				safeX = wardenArenaCenterX;
@@ -622,7 +625,7 @@ public class ToaHelperPlugin extends Plugin
 
 		final LocalPoint lineCenter = new LocalPoint(safeX, wardenArenaCenterY, wardenArenaWorldView);
 		wardenSafeLine = new ToaSceneMarker(lineCenter, "NEXT", SAFE, 1, WARDEN_SAFE_LINE_LENGTH);
-		trace("WARDEN_NEXT_SLAM attack={} safeLine={} height={} reason={}", nextWardenSlam,
+		trace("WARDEN_NEXT_SLAM safeSide={} safeLine={} height={} reason={}", nextWardenSafeSide,
 			lineCenter, WARDEN_SAFE_LINE_LENGTH, reason);
 	}
 
@@ -835,7 +838,7 @@ public class ToaHelperPlugin extends Plugin
 	private void recordAkkhaMemoryGlow(int id, LocalPoint symbolLocation)
 	{
 		final int eventTick = client.getTickCount();
-		if (lastAkkhaMemoryTick < 0 || eventTick - lastAkkhaMemoryTick > 8 || akkhaMemorySteps.size() >= 4)
+		if (lastAkkhaMemoryTick < 0 || eventTick - lastAkkhaMemoryTick > 8)
 		{
 			akkhaMemorySteps.clear();
 		}
@@ -1193,7 +1196,7 @@ public class ToaHelperPlugin extends Plugin
 	{
 		akkhaMemorySteps.clear();
 		wardenSafeLine = null;
-		nextWardenSlam = WardenSlamDirection.RIGHT;
+		nextWardenSafeSide = WardenSafeSide.RIGHT;
 		lastAkkhaMemoryTick = -1;
 		wardenArenaCenterX = Integer.MIN_VALUE;
 		wardenArenaCenterY = Integer.MIN_VALUE;
@@ -1287,14 +1290,15 @@ public class ToaHelperPlugin extends Plugin
 		return room != ToaBossRoom.NONE && isRoomEnabled(room);
 	}
 
-	private enum WardenSlamDirection
+	private enum WardenSafeSide
 	{
 		RIGHT,
 		LEFT,
 		MIDDLE;
 
-		private static WardenSlamDirection fromAnimation(int animation)
+		private static WardenSafeSide fromAnimation(int animation)
 		{
+			// These are the safe sides as seen by a player facing the Warden.
 			if (animation == 9674 || animation == 9675)
 			{
 				return RIGHT;
@@ -1310,7 +1314,7 @@ public class ToaHelperPlugin extends Plugin
 			return null;
 		}
 
-		private WardenSlamDirection next()
+		private WardenSafeSide next()
 		{
 			switch (this)
 			{
