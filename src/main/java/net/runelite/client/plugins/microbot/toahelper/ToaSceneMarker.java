@@ -8,14 +8,21 @@ final class ToaSceneMarker
 	private final LocalPoint location;
 	private final String label;
 	private final Color color;
-	private final int size;
+	private final int sizeX;
+	private final int sizeY;
 
 	ToaSceneMarker(LocalPoint location, String label, Color color, int size)
+	{
+		this(location, label, color, size, size);
+	}
+
+	ToaSceneMarker(LocalPoint location, String label, Color color, int sizeX, int sizeY)
 	{
 		this.location = location;
 		this.label = label;
 		this.color = color;
-		this.size = size;
+		this.sizeX = sizeX;
+		this.sizeY = sizeY;
 	}
 
 	LocalPoint getLocation()
@@ -33,8 +40,13 @@ final class ToaSceneMarker
 		return color;
 	}
 
-	int getSize()
+	int getSizeX()
 	{
-		return size;
+		return sizeX;
+	}
+
+	int getSizeY()
+	{
+		return sizeY;
 	}
 }

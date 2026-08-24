@@ -39,7 +39,7 @@ public interface ToaHelperConfig extends Config
 	)
 	String diagnosticSection = "diagnosticSection";
 
-	@ConfigItem(keyName = "akkha", name = "Akkha", description = "Prayer, special warnings, shadows, and unstable orb paths", section = bossSection, position = 0)
+	@ConfigItem(keyName = "akkha", name = "Akkha", description = "Prayer, numbered Memory Blast stand tiles, shadows, and unstable orb paths", section = bossSection, position = 0)
 	default boolean akkha()
 	{
 		return true;
@@ -63,7 +63,7 @@ public interface ToaHelperConfig extends Config
 		return true;
 	}
 
-	@ConfigItem(keyName = "wardens", name = "Wardens", description = "Projectile prayer, phase, floor-slam, and special guidance", section = bossSection, position = 4)
+	@ConfigItem(keyName = "wardens", name = "Wardens", description = "Projectile prayer, phase, safe floor-slam line, and special guidance", section = bossSection, position = 4)
 	default boolean wardens()
 	{
 		return true;
@@ -87,7 +87,7 @@ public interface ToaHelperConfig extends Config
 		return true;
 	}
 
-	@ConfigItem(keyName = "showScene", name = "Show scene guidance", description = "Highlight observed hazards, cover, weak boulders, swarms, waves, and unstable orb paths", section = displaySection, position = 1)
+	@ConfigItem(keyName = "showScene", name = "Show scene guidance", description = "Show concise stand guidance, cover, weak boulders, swarms, waves, and unstable orb paths", section = displaySection, position = 1)
 	default boolean showScene()
 	{
 		return true;

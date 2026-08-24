@@ -58,9 +58,10 @@ public class ToaSceneOverlay extends Overlay
 
 	private void renderMarker(Graphics2D graphics, ToaSceneMarker marker)
 	{
-		final Polygon polygon = marker.getSize() <= 1
+		final Polygon polygon = marker.getSizeX() <= 1 && marker.getSizeY() <= 1
 			? Perspective.getCanvasTilePoly(client, marker.getLocation())
-			: Perspective.getCanvasTileAreaPoly(client, marker.getLocation(), marker.getSize());
+			: Perspective.getCanvasTileAreaPoly(client, marker.getLocation(),
+				marker.getSizeX(), marker.getSizeY(), -1, 0);
 		if (polygon != null)
 		{
 			final Color color = marker.getColor();
